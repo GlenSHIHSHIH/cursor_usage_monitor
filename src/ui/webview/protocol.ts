@@ -20,6 +20,7 @@ export type ExtensionToWebviewMessage =
   | { readonly type: "exchangeRates"; readonly state: ExchangeRateState }
   | { readonly type: "diagnosis"; readonly diagnosis: AuthDiagnosis }
   | { readonly type: "loading"; readonly active: boolean }
+  | { readonly type: "browserLoginState"; readonly active: boolean }
   | {
       readonly type: "error";
       readonly code: ErrorCode;
@@ -38,6 +39,9 @@ export type WebviewToExtensionMessage =
   | { readonly type: "refresh" }
   | { readonly type: "openSettings" }
   | { readonly type: "syncIdeAuth" }
+  | { readonly type: "browserLogin" }
+  | { readonly type: "cancelBrowserLogin" }
+  | { readonly type: "signOutBrowserAuth" }
   | { readonly type: "updateExchangeRates" }
   | { readonly type: "updateConfig"; readonly config: ExtensionConfigUpdate };
 

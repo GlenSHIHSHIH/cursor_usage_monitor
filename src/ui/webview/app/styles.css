@@ -35,6 +35,13 @@ button {
   cursor: pointer;
 }
 
+button.subtle {
+  background: transparent;
+  color: var(--bento-muted);
+  border-color: transparent;
+  font-weight: 500;
+}
+
 button.attention,
 button.primary {
   background: var(--vscode-button-background);

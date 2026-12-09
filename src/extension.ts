@@ -1,5 +1,9 @@
 import * as vscode from "vscode";
 import { AuthProvider } from "./auth/auth-provider";
+import { CursorBrowserLoginClient } from "./auth/browser-login";
+import { VscodeBrowserAuthStore } from "./auth/browser-auth-store";
+import { CliAuthReader } from "./auth/cli-auth";
+import { GrokBotAuthReader } from "./auth/grok-bot-auth";
 import { StateDbReader } from "./auth/state-db";
 import { TokenRefresher } from "./auth/refresh";
 import { ConnectClient } from "./api/connect-client";
@@ -22,9 +26,16 @@ import type { ExtensionConfigUpdate } from "./ui/webview/protocol";
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const output = vscode.window.createOutputChannel("Cursor Usage Monitor");
   const log = (line: string) => output.appendLine(redactSecrets(line));
+  const browserAuthStore = new VscodeBrowserAuthStore(context.secrets);
+  const browserLoginClient = new CursorBrowserLoginClient();
+  let loginAbort: AbortController | null = null;
+  let loginGeneration = 0;
   const auth = new AuthProvider({
     stateDb: new StateDbReader(),
     refresher: new TokenRefresher(),
+    cliAuth: new CliAuthReader(),
+    grokBotAuth: new GrokBotAuthReader(),
+    browserAuthStore,
   });
   const cache = new SnapshotCache(context.globalState);
   const exchangeRates = new ExchangeRateService(context.globalState);
@@ -47,6 +58,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void vscode.commands.executeCommand("workbench.action.openSettings", "cursorUsageMonitor");
     },
     syncIdeAuth: () => syncIdeAuth(),
+    browserLogin: () => beginBrowserLogin(),
+    cancelBrowserLogin: () => cancelBrowserLogin(),
+    signOutBrowserAuth: () => signOutBrowserAuth(),
     updateConfig: (patch) => applyConfig(patch),
     updateExchangeRates: () => updateExchangeRates(),
     ready: () => publishState(),
@@ -62,7 +76,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     output,
     statusBar,
     dashboard,
-    { dispose: () => auth.clearMemory() },
+    {
+      dispose: () => {
+        loginGeneration += 1;
+        loginAbort?.abort();
+        loginAbort = null;
+        auth.clearMemory();
+      },
+    },
     vscode.window.registerWebviewViewProvider(ViewId.dashboard, dashboard, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
@@ -191,9 +212,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       auth.clearMemory();
       const diagnosis = await auth.diagnose();
       dashboard.renderDiagnosis(diagnosis);
-      const signedInLocally =
-        diagnosis.source === "local_db" && (diagnosis.accessTokenPresent || diagnosis.sessionCookiePresent);
-      if (!signedInLocally) {
+      const signedIn = diagnosis.source !== "none";
+      if (!signedIn) {
         const message = copy.noLocalLogin;
         dashboard.renderError(ErrorCode.AuthRequired, message);
         void vscode.window.showInformationMessage(message);
@@ -208,6 +228,63 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       reportFailure(error);
     } finally {
       dashboard.renderLoading(false);
+    }
+  }
+
+  async function beginBrowserLogin(): Promise<void> {
+    loginAbort?.abort();
+    const controller = new AbortController();
+    loginAbort = controller;
+    const generation = ++loginGeneration;
+    try {
+      const session = browserLoginClient.startLogin();
+      await vscode.env.openExternal(vscode.Uri.parse(session.loginUrl));
+      if (generation !== loginGeneration || controller.signal.aborted) return;
+      dashboard.renderBrowserLoginState(true);
+      const result = await browserLoginClient.pollForResult(
+        { uuid: session.uuid, verifier: session.verifier },
+        controller.signal,
+      );
+      if (generation !== loginGeneration || controller.signal.aborted) return;
+      await browserAuthStore.write({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        cachedEmail: null,
+      });
+      if (generation !== loginGeneration || controller.signal.aborted) {
+        await browserAuthStore.clear().catch(() => undefined);
+        return;
+      }
+      auth.clearMemory();
+      await publishDiagnosis();
+      await refresh(true);
+    } catch (error) {
+      if (generation !== loginGeneration || controller.signal.aborted) return;
+      reportFailure(error);
+    } finally {
+      if (generation === loginGeneration) {
+        if (loginAbort === controller) loginAbort = null;
+        dashboard.renderBrowserLoginState(false);
+      }
+    }
+  }
+
+  function cancelBrowserLogin(): void {
+    loginGeneration += 1;
+    loginAbort?.abort();
+    loginAbort = null;
+    dashboard.renderBrowserLoginState(false);
+  }
+
+  async function signOutBrowserAuth(): Promise<void> {
+    cancelBrowserLogin();
+    try {
+      await browserAuthStore.clear();
+      auth.clearMemory();
+      await publishDiagnosis();
+      await refresh(true);
+    } catch (error) {
+      reportFailure(error);
     }
   }
 
@@ -243,72 +320,72 @@ const HOST_MESSAGES: Readonly<Record<ResolvedLanguage, HostMessages>> = {
   "zh-TW": {
     ratesUpdated: "已更新線上匯率",
     ratesUpdateFailed: "無法更新線上匯率，已保留先前匯率。",
-    noLocalLogin: "未偵測到本機 Cursor 登入憑證。請先在 Cursor IDE 登入。",
-    syncedAuth: "已取得 Cursor IDE 認證",
-    syncedAuthWithEmail: (email) => `已取得 Cursor IDE 認證（${email}）`,
+    noLocalLogin: "未偵測到本機 Cursor 登入。請使用 Cursor IDE、CLI、Grok Bot 或瀏覽器登入。",
+    syncedAuth: "已取得 Cursor 認證",
+    syncedAuthWithEmail: (email) => `已取得 Cursor 認證（${email}）`,
   },
   "zh-CN": {
     ratesUpdated: "已更新在线汇率",
     ratesUpdateFailed: "无法更新在线汇率，已保留先前汇率。",
-    noLocalLogin: "未检测到本地 Cursor 登录凭证。请先在 Cursor IDE 登录。",
-    syncedAuth: "已同步 Cursor IDE 认证",
-    syncedAuthWithEmail: (email) => `已同步 Cursor IDE 认证（${email}）`,
+    noLocalLogin: "未检测到本地 Cursor 登录。请使用 Cursor IDE、CLI、Grok Bot 或浏览器登录。",
+    syncedAuth: "已同步 Cursor 认证",
+    syncedAuthWithEmail: (email) => `已同步 Cursor 认证（${email}）`,
   },
   en: {
     ratesUpdated: "Exchange rates updated",
     ratesUpdateFailed: "Unable to update exchange rates. The previous rates were kept.",
-    noLocalLogin: "No local Cursor IDE login was found. Sign in to Cursor first.",
-    syncedAuth: "Synced Cursor IDE auth",
-    syncedAuthWithEmail: (email) => `Synced Cursor IDE auth (${email})`,
+    noLocalLogin: "No local Cursor login was found. Sign in with Cursor IDE, CLI, Grok Bot, or the browser.",
+    syncedAuth: "Synced Cursor auth",
+    syncedAuthWithEmail: (email) => `Synced Cursor auth (${email})`,
   },
   ja: {
     ratesUpdated: "オンライン為替レートを更新しました",
     ratesUpdateFailed: "為替レートを更新できませんでした。以前のレートを保持しています。",
-    noLocalLogin: "ローカルの Cursor ログイン情報が見つかりません。先に Cursor IDE でサインインしてください。",
-    syncedAuth: "Cursor IDE 認証を同期しました",
-    syncedAuthWithEmail: (email) => `Cursor IDE 認証を同期しました（${email}）`,
+    noLocalLogin: "ローカルの Cursor ログイン情報が見つかりません。Cursor IDE、CLI、Grok Bot、またはブラウザでサインインしてください。",
+    syncedAuth: "Cursor 認証を同期しました",
+    syncedAuthWithEmail: (email) => `Cursor 認証を同期しました（${email}）`,
   },
   ko: {
     ratesUpdated: "온라인 환율이 업데이트되었습니다",
     ratesUpdateFailed: "환율을 업데이트할 수 없어 이전 환율을 유지했습니다.",
-    noLocalLogin: "로컬 Cursor 로그인 자격 증명을 찾을 수 없습니다. 먼저 Cursor IDE에서 로그인하세요.",
-    syncedAuth: "Cursor IDE 인증을 동기화했습니다",
-    syncedAuthWithEmail: (email) => `Cursor IDE 인증을 동기화했습니다 (${email})`,
+    noLocalLogin: "로컬 Cursor 로그인 정보를 찾지 못했습니다. Cursor IDE, CLI, Grok Bot 또는 브라우저로 로그인하세요.",
+    syncedAuth: "Cursor 인증을 동기화했습니다",
+    syncedAuthWithEmail: (email) => `Cursor 인증을 동기화했습니다 (${email})`,
   },
   es: {
     ratesUpdated: "Tipos de cambio actualizados",
     ratesUpdateFailed: "No se pudieron actualizar los tipos de cambio. Se mantuvieron los anteriores.",
-    noLocalLogin: "No se encontró un inicio de sesión local de Cursor IDE. Inicia sesión en Cursor primero.",
-    syncedAuth: "Autenticación de Cursor IDE sincronizada",
-    syncedAuthWithEmail: (email) => `Autenticación de Cursor IDE sincronizada (${email})`,
+    noLocalLogin: "No se encontró un inicio de sesión local de Cursor. Entra con Cursor IDE, CLI, Grok Bot o el navegador.",
+    syncedAuth: "Autenticación de Cursor sincronizada",
+    syncedAuthWithEmail: (email) => `Autenticación de Cursor sincronizada (${email})`,
   },
   fr: {
     ratesUpdated: "Taux de change mis à jour",
     ratesUpdateFailed: "Impossible de mettre à jour les taux de change. Les taux précédents ont été conservés.",
-    noLocalLogin: "Aucune connexion locale à Cursor IDE détectée. Connectez-vous d'abord à Cursor.",
-    syncedAuth: "Authentification Cursor IDE synchronisée",
-    syncedAuthWithEmail: (email) => `Authentification Cursor IDE synchronisée (${email})`,
+    noLocalLogin: "Aucune connexion locale à Cursor détectée. Connectez-vous via Cursor IDE, CLI, Grok Bot ou le navigateur.",
+    syncedAuth: "Authentification Cursor synchronisée",
+    syncedAuthWithEmail: (email) => `Authentification Cursor synchronisée (${email})`,
   },
   de: {
     ratesUpdated: "Wechselkurse aktualisiert",
     ratesUpdateFailed: "Wechselkurse konnten nicht aktualisiert werden. Vorherige Kurse wurden beibehalten.",
-    noLocalLogin: "Keine lokale Cursor IDE-Anmeldung gefunden. Melde dich zuerst in Cursor an.",
-    syncedAuth: "Cursor IDE-Authentifizierung synchronisiert",
-    syncedAuthWithEmail: (email) => `Cursor IDE-Authentifizierung synchronisiert (${email})`,
+    noLocalLogin: "Keine lokale Cursor-Anmeldung gefunden. Melde dich über Cursor IDE, CLI, Grok Bot oder den Browser an.",
+    syncedAuth: "Cursor-Authentifizierung synchronisiert",
+    syncedAuthWithEmail: (email) => `Cursor-Authentifizierung synchronisiert (${email})`,
   },
   "pt-BR": {
     ratesUpdated: "Taxas de câmbio atualizadas",
     ratesUpdateFailed: "Não foi possível atualizar as taxas de câmbio. As taxas anteriores foram mantidas.",
-    noLocalLogin: "Nenhum login local do Cursor IDE foi encontrado. Entre no Cursor primeiro.",
-    syncedAuth: "Autenticação do Cursor IDE sincronizada",
-    syncedAuthWithEmail: (email) => `Autenticação do Cursor IDE sincronizada (${email})`,
+    noLocalLogin: "Nenhum login local do Cursor foi encontrado. Entre com o Cursor IDE, CLI, Grok Bot ou o navegador.",
+    syncedAuth: "Autenticação do Cursor sincronizada",
+    syncedAuthWithEmail: (email) => `Autenticação do Cursor sincronizada (${email})`,
   },
   ru: {
     ratesUpdated: "Курсы валют обновлены",
     ratesUpdateFailed: "Не удалось обновить курсы валют. Сохранены предыдущие значения.",
-    noLocalLogin: "Локальный вход в Cursor IDE не найден. Сначала войдите в Cursor.",
-    syncedAuth: "Авторизация Cursor IDE синхронизирована",
-    syncedAuthWithEmail: (email) => `Авторизация Cursor IDE синхронизирована (${email})`,
+    noLocalLogin: "Локальный вход в Cursor не найден. Войдите через Cursor IDE, CLI, Grok Bot или браузер.",
+    syncedAuth: "Авторизация Cursor синхронизирована",
+    syncedAuthWithEmail: (email) => `Авторизация Cursor синхронизирована (${email})`,
   },
 };
 

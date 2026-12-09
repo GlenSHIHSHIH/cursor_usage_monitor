@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AuthDiagnosis, AuthSource } from "../../../auth/types";
 import { isDisplayLanguage } from "../../../core/config";
@@ -23,6 +24,7 @@ import { thresholdLevel } from "../../../core/thresholds";
 import {
   DEFAULT_EXTENSION_CONFIG,
   DISPLAY_CURRENCIES,
+  ErrorCode,
   UsageSourceId,
   type AggregatedTokenUsage,
   type DisplayCurrency,
@@ -53,7 +55,10 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
   const [config, setConfig] = useState<ExtensionConfig>(DEFAULT_EXTENSION_CONFIG);
   const [diagnosis, setDiagnosis] = useState<AuthDiagnosis | null>(null);
   const [loading, setLoading] = useState(false);
+  const [browserLoginActive, setBrowserLoginActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<ErrorCode | null>(null);
+  const errorCodeRef = useRef<ErrorCode | null>(null);
   const [pollSeconds, setPollSeconds] = useState(String(DEFAULT_EXTENSION_CONFIG.pollIntervalSeconds));
   const [exchangeRates, setExchangeRates] = useState<ExchangeRateState>(() => fallbackExchangeRateState(null));
   const [updatingRates, setUpdatingRates] = useState(false);
@@ -67,6 +72,8 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
       if (message.type === "snapshot") {
         setSnapshot(message.snapshot);
         setError(null);
+        errorCodeRef.current = null;
+        setErrorCode(null);
       } else if (message.type === "config") {
         setConfig(message.config);
         setPollSeconds(String(message.config.pollIntervalSeconds));
@@ -77,10 +84,19 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
         setUpdatingRates(false);
       } else if (message.type === "diagnosis") {
         setDiagnosis(message.diagnosis);
+        if (message.diagnosis.source !== "none" && errorCodeRef.current === ErrorCode.AuthRequired) {
+          errorCodeRef.current = null;
+          setError(null);
+          setErrorCode(null);
+        }
       } else if (message.type === "loading") {
         setLoading(message.active);
+      } else if (message.type === "browserLoginState") {
+        setBrowserLoginActive(message.active);
       } else if (message.type === "error") {
         setError(message.message);
+        errorCodeRef.current = message.code;
+        setErrorCode(message.code);
         updatingRatesRef.current = false;
         setUpdatingRates(false);
       }
@@ -97,6 +113,7 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
   const now = new Date();
   const signedIn = isSignedIn(diagnosis);
   const needsAuth = diagnosis !== null && !signedIn;
+  const showSignedOut = diagnosis?.source === "none" || errorCode === ErrorCode.AuthRequired;
 
   return (
     <main class="app">
@@ -140,7 +157,24 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
         <TabButton id="calls" current={tab} label={`${text.tabCalls} (${callCountLabel(snapshot)})`} onSelect={setTab} />
         <TabButton id="controls" current={tab} label={text.tabControls} onSelect={setTab} />
       </nav>
-      {tab === "live" ? <LiveTab snapshot={snapshot} language={language} text={text} now={now} formatAmount={formatAmount} /> : null}
+      {tab === "live" ? (
+        <LiveTab
+          snapshot={snapshot}
+          language={language}
+          text={text}
+          now={now}
+          formatAmount={formatAmount}
+          signedOut={showSignedOut ? (
+            <SignedOutCard
+              vscode={vscode}
+              text={text}
+              loading={loading}
+              browserLoginActive={browserLoginActive}
+              source={diagnosis?.source}
+            />
+          ) : null}
+        />
+      ) : null}
       {tab === "stats" ? <StatsTab snapshot={snapshot} text={text} formatAmount={formatAmount} /> : null}
       {tab === "calls" ? <CallsTab snapshot={snapshot} text={text} formatAmount={formatAmount} /> : null}
       {tab === "controls" ? (
@@ -158,6 +192,7 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
           rate={resolvedRate.rate}
           rateMode={resolvedRate.mode}
           updatingRates={updatingRates}
+          browserLoginActive={browserLoginActive}
           onUpdatingRates={(active) => {
             updatingRatesRef.current = active;
             setUpdatingRates(active);
@@ -174,12 +209,14 @@ function LiveTab({
   text,
   now,
   formatAmount,
+  signedOut,
 }: {
   snapshot: UsageSnapshot | null;
   language: ResolvedLanguage;
   text: Copy;
   now: Date;
   formatAmount: FormatAmount;
+  signedOut: ComponentChildren;
 }) {
   const spend = snapshot ? selectPeriodSpend(snapshot) : { cents: null, source: "none" as const };
   const spendText = spend.cents == null ? "--" : formatAmount({ cents: spend.cents, currency: "USD" }) ?? "--";
@@ -202,6 +239,9 @@ function LiveTab({
 
   return (
     <div class="stack" role="tabpanel">
+      {signedOut}
+      {signedOut && !snapshot ? null : (
+      <>
       <section class="metric-grid">
         <MetricCard
           label={text.cursorModels}
@@ -266,6 +306,8 @@ function LiveTab({
           ))}
         </section>
       ) : null}
+      </>
+      )}
     </div>
   );
 }
@@ -488,6 +530,7 @@ function ControlsTab({
   rate,
   rateMode,
   updatingRates,
+  browserLoginActive,
   onUpdatingRates,
 }: {
   vscode: VsCodeApi;
@@ -503,6 +546,7 @@ function ControlsTab({
   rate: number;
   rateMode: EffectiveRateMode;
   updatingRates: boolean;
+  browserLoginActive: boolean;
   onUpdatingRates(active: boolean): void;
 }) {
   const updated = exchangeRates.updatedAt ? formatTimestamp(exchangeRates.updatedAt, language) : text.rateNever;
@@ -565,11 +609,13 @@ function ControlsTab({
           <div><span>{text.authStatus}</span><strong>{authStatusText(diagnosis, text)}</strong></div>
         </div>
         {diagnosis?.failureMessage ? <p class="empty">{diagnosis.failureMessage}</p> : null}
-        <div class="button-row">
-          <button class="primary" type="button" disabled={loading} onClick={() => vscode.postMessage({ type: "syncIdeAuth" })}>
-            {text.syncIdeAuth}
-          </button>
-        </div>
+        <AuthActions
+          vscode={vscode}
+          text={text}
+          loading={loading}
+          browserLoginActive={browserLoginActive}
+          source={diagnosis?.source}
+        />
       </section>
       <section class="card">
         <h2>{text.endpoints}</h2>
@@ -647,6 +693,73 @@ function TabButton({
   );
 }
 
+function SignedOutCard({
+  vscode,
+  text,
+  loading,
+  browserLoginActive,
+  source,
+}: {
+  vscode: VsCodeApi;
+  text: Copy;
+  loading: boolean;
+  browserLoginActive: boolean;
+  source: AuthSource | undefined;
+}) {
+  return (
+    <section class="card signed-out">
+      <h2>{text.signedOutTitle}</h2>
+      <p class="empty">{text.signedOutHint}</p>
+      <AuthActions
+        vscode={vscode}
+        text={text}
+        loading={loading}
+        browserLoginActive={browserLoginActive}
+        source={source}
+      />
+    </section>
+  );
+}
+
+function AuthActions({
+  vscode,
+  text,
+  loading,
+  browserLoginActive,
+  source,
+}: {
+  vscode: VsCodeApi;
+  text: Copy;
+  loading: boolean;
+  browserLoginActive: boolean;
+  source: AuthSource | undefined;
+}) {
+  return (
+    <div class="button-row">
+      <button type="button" disabled={loading || browserLoginActive} onClick={() => vscode.postMessage({ type: "syncIdeAuth" })}>
+        {text.syncIdeAuth}
+      </button>
+      {browserLoginActive ? (
+        <>
+          <span class="hint">{text.browserLoginWaiting}</span>
+          <button type="button" onClick={() => vscode.postMessage({ type: "cancelBrowserLogin" })}>
+            {text.cancelBrowserLogin}
+          </button>
+        </>
+      ) : (
+        <button class="primary" type="button" disabled={loading} onClick={() => vscode.postMessage({ type: "browserLogin" })}>
+          {text.browserLogin}
+        </button>
+      )}
+      {source === "browser_oauth" ? (
+        <button class="subtle" type="button" disabled={loading || browserLoginActive} onClick={() => vscode.postMessage({ type: "signOutBrowserAuth" })}>
+          {text.signOutBrowserAuth}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function AuthCapsule({
   diagnosis,
   signedIn,
@@ -678,7 +791,7 @@ function AuthCapsule({
   return (
     <span class="status-pill">
       <span class="status-dot ok" />
-      {text.connected}{email}
+      {text.connected} · {sourceText(diagnosis.source, text)}{email}
     </span>
   );
 }
@@ -811,7 +924,18 @@ function authStatusText(diagnosis: AuthDiagnosis | null, text: Copy): string {
 }
 
 function sourceText(source: AuthSource | undefined, text: Copy): string {
-  return source === "local_db" ? text.sourceLocal : text.sourceNone;
+  switch (source) {
+    case "local_db":
+      return text.sourceLocal;
+    case "cursor_cli":
+      return text.sourceCli;
+    case "grok_bot":
+      return text.sourceGrokBot;
+    case "browser_oauth":
+      return text.sourceBrowser;
+    default:
+      return text.sourceNone;
+  }
 }
 
 function percentTone(percent: number | null): Tone {

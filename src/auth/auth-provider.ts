@@ -13,8 +13,12 @@ import {
   type AuthCredentials,
   type AuthDiagnosis,
   type AuthEndpointStatus,
+  type AuthSource,
   type CredentialProbe,
   type IAuthProvider,
+  type IBrowserAuthStore,
+  type ICliAuthReader,
+  type IGrokBotAuthReader,
   type IStateDbReader,
   type ITokenRefresher,
 } from "./types";
@@ -30,6 +34,9 @@ export interface AuthProviderDeps {
   readonly refresher: ITokenRefresher;
   readonly now?: () => number;
   readonly listPaths?: () => readonly string[];
+  readonly cliAuth?: ICliAuthReader;
+  readonly grokBotAuth?: IGrokBotAuthReader;
+  readonly browserAuthStore?: IBrowserAuthStore;
 }
 
 const EMPTY_CREDENTIALS: AuthCredentials = {
@@ -57,7 +64,15 @@ export class AuthProvider implements IAuthProvider {
   async getCredentials(): Promise<AuthCredentials> {
     this.failureCode = null;
     this.failureMessage = null;
-    const credentials = (await this.fromLocal()) ?? EMPTY_CREDENTIALS;
+    const cached = this.freshMemory();
+    if (cached) return cached;
+    const credentials =
+      (await this.fromStateDb()) ??
+      (await this.fromReader("cursor_cli", this.deps.cliAuth)) ??
+      (await this.fromReader("grok_bot", this.deps.grokBotAuth)) ??
+      (await this.fromBrowserStore()) ??
+      EMPTY_CREDENTIALS;
+    if (credentials.source === "none") this.cookieWasSynthesized = false;
     this.memory = credentials.source === "none" ? null : credentials;
     return credentials;
   }
@@ -112,32 +127,72 @@ export class AuthProvider implements IAuthProvider {
     this.cookieWasSynthesized = false;
   }
 
-  private async fromLocal(): Promise<AuthCredentials | null> {
+  private freshMemory(): AuthCredentials | null {
     const cached = this.memory;
-    if (cached?.source === "local_db" && cached.accessToken && !needsRefresh(cached.expiresAtMs, this.now())) {
-      return cached;
-    }
-    try {
-      const items = await this.deps.stateDb.readAuthItems();
-      this.cachedEmail = items.cachedEmail;
-      if (items.accessToken) {
-        const local = await this.credentialsFromLocal(items.accessToken, items.refreshToken);
-        if (local) return local;
-      }
-    } catch (error) {
-      this.captureFailure(error);
-    }
-    this.cookieWasSynthesized = false;
-    return null;
+    if (!cached || cached.source === "none" || !cached.accessToken) return null;
+    if (needsRefresh(cached.expiresAtMs, this.now())) return null;
+    return cached;
   }
 
-  private async credentialsFromLocal(
+  private async fromStateDb(): Promise<AuthCredentials | null> {
+    try {
+      const items = await this.deps.stateDb.readAuthItems();
+      if (!items.accessToken) return null;
+      return await this.credentialsFromTokens("local_db", items.accessToken, items.refreshToken, items.cachedEmail);
+    } catch (error) {
+      if (error instanceof UsageMonitorError && error.code === ErrorCode.AuthDbNotFound) return null;
+      this.captureFailure(error);
+      return null;
+    }
+  }
+
+  private async fromReader(
+    source: "cursor_cli" | "grok_bot",
+    reader: ICliAuthReader | IGrokBotAuthReader | undefined,
+  ): Promise<AuthCredentials | null> {
+    if (!reader) return null;
+    try {
+      const tokens = await reader.readAuthItems();
+      if (!tokens?.accessToken) return null;
+      return await this.credentialsFromTokens(source, tokens.accessToken, tokens.refreshToken, tokens.cachedEmail ?? null);
+    } catch (error) {
+      this.captureFailure(error);
+      return null;
+    }
+  }
+
+  private async fromBrowserStore(): Promise<AuthCredentials | null> {
+    const store = this.deps.browserAuthStore;
+    if (!store) return null;
+    try {
+      const tokens = await store.read();
+      if (!tokens?.accessToken) return null;
+      return await this.credentialsFromTokens(
+        "browser_oauth",
+        tokens.accessToken,
+        tokens.refreshToken,
+        tokens.cachedEmail ?? null,
+      );
+    } catch (error) {
+      this.captureFailure(error);
+      return null;
+    }
+  }
+
+  private async credentialsFromTokens(
+    source: Exclude<AuthSource, "none">,
     accessToken: string,
     refreshToken: string | null,
+    cachedEmail: string | null,
   ): Promise<AuthCredentials | null> {
     const remembered =
-      this.memory?.source === "local_db" && this.memory.refreshToken === refreshToken ? this.memory : null;
-    if (remembered && !needsRefresh(remembered.expiresAtMs, this.now())) return remembered;
+      this.memory?.source === source && this.memory.accessToken && this.memory.refreshToken === refreshToken
+        ? this.memory
+        : null;
+    if (remembered && !needsRefresh(remembered.expiresAtMs, this.now())) {
+      this.cachedEmail = cachedEmail;
+      return remembered;
+    }
 
     let token = accessToken;
     let nextRefresh = refreshToken;
@@ -150,21 +205,42 @@ export class AuthProvider implements IAuthProvider {
         nextRefresh = refreshed.refreshToken ?? nextRefresh;
         expiresAtMs = refreshed.expiresAtMs ?? expiryFromToken(token);
         this.refreshFailed = false;
+        if (source === "browser_oauth") await this.persistBrowserTokens(token, nextRefresh, cachedEmail);
       } catch (error) {
         this.refreshFailed = true;
         this.captureFailure(error, ErrorCode.RefreshFailed);
         if (expiresAtMs != null && expiresAtMs <= this.now()) return null;
       }
     }
-    return this.pack(token, nextRefresh, expiresAtMs);
+    this.cachedEmail = cachedEmail;
+    return this.pack(source, token, nextRefresh, expiresAtMs);
   }
 
-  private pack(accessToken: string, refreshToken: string | null, expiresAtMs: number | null): AuthCredentials {
+  private async persistBrowserTokens(
+    accessToken: string,
+    refreshToken: string | null,
+    cachedEmail: string | null,
+  ): Promise<void> {
+    const store = this.deps.browserAuthStore;
+    if (!store) return;
+    try {
+      await store.write({ accessToken, refreshToken, cachedEmail });
+    } catch {
+      // 寫回失敗時仍使用已刷新的記憶體憑證，避免用量查詢中斷。
+    }
+  }
+
+  private pack(
+    source: Exclude<AuthSource, "none">,
+    accessToken: string,
+    refreshToken: string | null,
+    expiresAtMs: number | null,
+  ): AuthCredentials {
     const claims = decodeJwtClaims(accessToken);
     const userId = claims?.sub ? userIdFromSub(claims.sub) : null;
     const sessionCookie = userId ? synthesizeSessionCookie(userId, accessToken) : null;
     this.cookieWasSynthesized = Boolean(sessionCookie);
-    return { accessToken, refreshToken, sessionCookie, userId, source: "local_db", expiresAtMs };
+    return { accessToken, refreshToken, sessionCookie, userId, source, expiresAtMs };
   }
 
   private captureFailure(error: unknown, fallback: ErrorCodeName = ErrorCode.AuthDbReadFailed): void {

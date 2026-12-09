@@ -15,6 +15,9 @@ export interface DashboardHandlers {
   refresh(): Promise<void>;
   openSettings(): void;
   syncIdeAuth(): Promise<void>;
+  browserLogin(): Promise<void>;
+  cancelBrowserLogin(): void;
+  signOutBrowserAuth(): Promise<void>;
   updateConfig(patch: ExtensionConfigUpdate): Promise<void>;
   updateExchangeRates(): Promise<void>;
   ready(): void;
@@ -26,6 +29,7 @@ interface LatestViewState {
   snapshot?: UsageSnapshot;
   diagnosis?: AuthDiagnosis;
   loading?: boolean;
+  browserLoginActive?: boolean;
   error?: { code: ErrorCode; message: string };
 }
 
@@ -117,6 +121,10 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
     this.post({ type: "loading", active });
   }
 
+  renderBrowserLoginState(active: boolean): void {
+    this.post({ type: "browserLoginState", active });
+  }
+
   renderError(code: ErrorCode, message: string): void {
     this.post({ type: "error", code, message });
   }
@@ -166,6 +174,9 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
       case "loading":
         this.latest.loading = message.active;
         return;
+      case "browserLoginState":
+        this.latest.browserLoginActive = message.active;
+        return;
       case "error":
         this.latest.error = { code: message.code, message: message.message };
         return;
@@ -185,6 +196,9 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
     if (this.latest.snapshot) void webview.postMessage({ type: "snapshot", snapshot: this.latest.snapshot });
     if (this.latest.diagnosis) void webview.postMessage({ type: "diagnosis", diagnosis: this.latest.diagnosis });
     if (this.latest.loading != null) void webview.postMessage({ type: "loading", active: this.latest.loading });
+    if (this.latest.browserLoginActive != null) {
+      void webview.postMessage({ type: "browserLoginState", active: this.latest.browserLoginActive });
+    }
     if (this.latest.error) {
       void webview.postMessage({ type: "error", code: this.latest.error.code, message: this.latest.error.message });
     }
@@ -204,6 +218,15 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
         return;
       case "syncIdeAuth":
         await this.handlers.syncIdeAuth();
+        return;
+      case "browserLogin":
+        await this.handlers.browserLogin();
+        return;
+      case "cancelBrowserLogin":
+        this.handlers.cancelBrowserLogin();
+        return;
+      case "signOutBrowserAuth":
+        await this.handlers.signOutBrowserAuth();
         return;
       case "updateConfig":
         await this.handlers.updateConfig(sanitizePatch(message.config));
@@ -280,6 +303,9 @@ function isInbound(value: unknown): value is WebviewToExtensionMessage {
     type === "refresh" ||
     type === "openSettings" ||
     type === "syncIdeAuth" ||
+    type === "browserLogin" ||
+    type === "cancelBrowserLogin" ||
+    type === "signOutBrowserAuth" ||
     type === "updateExchangeRates" ||
     type === "updateConfig"
   );

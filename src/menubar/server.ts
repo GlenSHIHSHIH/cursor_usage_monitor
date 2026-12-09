@@ -1,15 +1,21 @@
+import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { ConnectClient } from "../api/connect-client";
 import { DashboardRestClient } from "../api/rest-client";
 import { AuthProvider } from "../auth/auth-provider";
+import { KeychainBrowserAuthStore } from "../auth/browser-auth-store";
+import { CursorBrowserLoginClient } from "../auth/browser-login";
+import { CliAuthReader } from "../auth/cli-auth";
+import { GrokBotAuthReader } from "../auth/grok-bot-auth";
 import { TokenRefresher } from "../auth/refresh";
 import { StateDbReader } from "../auth/state-db";
-import type { AuthDiagnosis } from "../auth/types";
+import type { AuthDiagnosis, IBrowserAuthStore, IBrowserLoginClient } from "../auth/types";
 import { SnapshotCache } from "../core/cache";
 import { isDisplayCurrency, isDisplayLanguage, sanitizeExtensionConfig } from "../core/config";
 import { ExchangeRateService } from "../core/exchange-rate";
@@ -36,6 +42,7 @@ import { FileStateStore } from "./state-store";
 
 const MAX_COMMAND_BODY_BYTES = 64 * 1024;
 const SSE_KEEPALIVE_MS = 25_000;
+const execFileAsync = promisify(execFile);
 
 export interface MenuBarStatusResponse {
   readonly title: string;
@@ -52,61 +59,61 @@ interface MenuBarServerMessages {
 
 const SERVER_MESSAGES: Readonly<Record<ResolvedLanguage, MenuBarServerMessages>> = {
   "zh-TW": {
-    noLocalLogin: "未偵測到本機 Cursor 登入憑證。請先在 Cursor IDE 登入。",
+    noLocalLogin: "未偵測到本機 Cursor 登入。請使用 Cursor IDE、CLI、Grok Bot 或瀏覽器登入。",
     ratesUpdateFailed: "無法更新線上匯率，已保留先前匯率。",
     statusSignIn: "Cursor 需登入",
     statusOffline: "Cursor 離線",
   },
   "zh-CN": {
-    noLocalLogin: "未检测到本地 Cursor 登录凭证。请先在 Cursor IDE 登录。",
+    noLocalLogin: "未检测到本地 Cursor 登录。请使用 Cursor IDE、CLI、Grok Bot 或浏览器登录。",
     ratesUpdateFailed: "无法更新在线汇率，已保留先前汇率。",
     statusSignIn: "Cursor 需登录",
     statusOffline: "Cursor 离线",
   },
   en: {
-    noLocalLogin: "No local Cursor IDE login was found. Sign in to Cursor first.",
+    noLocalLogin: "No local Cursor login was found. Sign in with Cursor IDE, CLI, Grok Bot, or the browser.",
     ratesUpdateFailed: "Unable to update exchange rates. The previous rates were kept.",
     statusSignIn: "Cursor Sign-in",
     statusOffline: "Cursor Offline",
   },
   ja: {
-    noLocalLogin: "ローカルの Cursor ログイン情報が見つかりません。先に Cursor IDE でサインインしてください。",
+    noLocalLogin: "ローカルの Cursor ログイン情報が見つかりません。Cursor IDE、CLI、Grok Bot、またはブラウザでサインインしてください。",
     ratesUpdateFailed: "為替レートを更新できませんでした。以前のレートを保持しています。",
     statusSignIn: "Cursor 要ログイン",
     statusOffline: "Cursor オフライン",
   },
   ko: {
-    noLocalLogin: "로컬 Cursor 로그인 자격 증명을 찾을 수 없습니다. 먼저 Cursor IDE에서 로그인하세요.",
+    noLocalLogin: "로컬 Cursor 로그인 정보를 찾지 못했습니다. Cursor IDE, CLI, Grok Bot 또는 브라우저로 로그인하세요.",
     ratesUpdateFailed: "환율을 업데이트할 수 없어 이전 환율을 유지했습니다.",
     statusSignIn: "Cursor 로그인 필요",
     statusOffline: "Cursor 오프라인",
   },
   es: {
-    noLocalLogin: "No se encontró un inicio de sesión local de Cursor IDE. Inicia sesión en Cursor primero.",
+    noLocalLogin: "No se encontró un inicio de sesión local de Cursor. Entra con Cursor IDE, CLI, Grok Bot o el navegador.",
     ratesUpdateFailed: "No se pudieron actualizar los tipos de cambio. Se mantuvieron los anteriores.",
     statusSignIn: "Cursor: Iniciar sesión",
     statusOffline: "Cursor sin conexión",
   },
   fr: {
-    noLocalLogin: "Aucune connexion locale à Cursor IDE détectée. Connectez-vous d'abord à Cursor.",
+    noLocalLogin: "Aucune connexion locale à Cursor détectée. Connectez-vous via Cursor IDE, CLI, Grok Bot ou le navigateur.",
     ratesUpdateFailed: "Impossible de mettre à jour les taux de change. Les taux précédents ont été conservés.",
     statusSignIn: "Cursor : Connexion",
     statusOffline: "Cursor hors ligne",
   },
   de: {
-    noLocalLogin: "Keine lokale Cursor IDE-Anmeldung gefunden. Melde dich zuerst in Cursor an.",
+    noLocalLogin: "Keine lokale Cursor-Anmeldung gefunden. Melde dich über Cursor IDE, CLI, Grok Bot oder den Browser an.",
     ratesUpdateFailed: "Wechselkurse konnten nicht aktualisiert werden. Vorherige Kurse wurden beibehalten.",
     statusSignIn: "Cursor: Anmelden",
     statusOffline: "Cursor offline",
   },
   "pt-BR": {
-    noLocalLogin: "Nenhum login local do Cursor IDE foi encontrado. Entre no Cursor primeiro.",
+    noLocalLogin: "Nenhum login local do Cursor foi encontrado. Entre com o Cursor IDE, CLI, Grok Bot ou o navegador.",
     ratesUpdateFailed: "Não foi possível atualizar as taxas de câmbio. As taxas anteriores foram mantidas.",
     statusSignIn: "Cursor: Entrar",
     statusOffline: "Cursor offline",
   },
   ru: {
-    noLocalLogin: "Локальный вход в Cursor IDE не найден. Сначала войдите в Cursor.",
+    noLocalLogin: "Локальный вход в Cursor не найден. Войдите через Cursor IDE, CLI, Grok Bot или браузер.",
     ratesUpdateFailed: "Не удалось обновить курсы валют. Сохранены предыдущие значения.",
     statusSignIn: "Cursor: Вход",
     statusOffline: "Cursor не в сети",
@@ -120,6 +127,9 @@ export interface MenuBarServerOptions {
   readonly watchStdin?: boolean;
   readonly startPoller?: boolean;
   readonly authProvider?: AuthProvider;
+  readonly browserAuthStore?: IBrowserAuthStore;
+  readonly browserLoginClient?: IBrowserLoginClient;
+  readonly openExternalUrl?: (url: string) => Promise<void>;
   readonly connectClient?: ConnectClient;
   readonly restClient?: DashboardRestClient;
   readonly exchangeRateService?: ExchangeRateService;
@@ -136,11 +146,20 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   const token = randomBytes(32).toString("hex");
   const store = new FileStateStore(options.statePath);
   const cache = new SnapshotCache(store);
+  const browserAuthStore = options.browserAuthStore ?? new KeychainBrowserAuthStore();
+  const browserLoginClient = options.browserLoginClient ?? new CursorBrowserLoginClient();
+  const openExternal = options.openExternalUrl ?? openSystemBrowser;
+  let loginAbort: AbortController | null = null;
+  let loginGeneration = 0;
+  let latestBrowserLogin = false;
   const auth =
     options.authProvider ??
     new AuthProvider({
       stateDb: new StateDbReader(),
       refresher: new TokenRefresher(),
+      cliAuth: new CliAuthReader(),
+      grokBotAuth: new GrokBotAuthReader(),
+      browserAuthStore,
     });
   const exchangeRates = options.exchangeRateService ?? new ExchangeRateService(store);
   const service = new UsageService({
@@ -158,7 +177,7 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   let latestLoading = false;
   let latestError: { code: ErrorCode; message: string } | null = null;
   let rateUpdate: Promise<void> | null = null;
-  let diagnosisUpdate: Promise<void> | null = null;
+  let diagnosisTail: Promise<void> = Promise.resolve();
   let initialRoundCompleted = current !== null;
 
   const sseClients = new Set<ServerResponse>();
@@ -199,6 +218,7 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     if (latestDiagnosis) writeSse(client, { type: "diagnosis", diagnosis: latestDiagnosis });
     if (current) writeSse(client, { type: "snapshot", snapshot: current });
     writeSse(client, { type: "loading", active: latestLoading });
+    writeSse(client, { type: "browserLoginState", active: latestBrowserLogin });
     if (latestError) {
       writeSse(client, { type: "error", code: latestError.code, message: latestError.message });
     }
@@ -210,6 +230,7 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     if (latestDiagnosis) broadcast({ type: "diagnosis", diagnosis: latestDiagnosis });
     if (current) broadcast({ type: "snapshot", snapshot: current });
     broadcast({ type: "loading", active: latestLoading });
+    broadcast({ type: "browserLoginState", active: latestBrowserLogin });
     if (latestError) {
       broadcast({ type: "error", code: latestError.code, message: latestError.message });
     }
@@ -230,9 +251,8 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     broadcast({ type: "error", code, message: safeMessage });
   }
 
-  async function publishDiagnosis(): Promise<void> {
-    if (diagnosisUpdate) return diagnosisUpdate;
-    const run = (async () => {
+  function publishDiagnosis(): Promise<void> {
+    const run = diagnosisTail.then(async () => {
       try {
         const diagnosis = await auth.diagnose();
         latestDiagnosis = diagnosis;
@@ -240,10 +260,11 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
       } catch (error) {
         reportFailure(error);
       }
-    })().finally(() => {
-      diagnosisUpdate = null;
     });
-    diagnosisUpdate = run;
+    diagnosisTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
     return run;
   }
 
@@ -268,9 +289,8 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
       const diagnosis = await auth.diagnose();
       latestDiagnosis = diagnosis;
       broadcast({ type: "diagnosis", diagnosis });
-      const signedInLocally =
-        diagnosis.source === "local_db" && (diagnosis.accessTokenPresent || diagnosis.sessionCookiePresent);
-      if (!signedInLocally) {
+      const signedIn = diagnosis.source !== "none";
+      if (!signedIn) {
         const message = SERVER_MESSAGES[language].noLocalLogin;
         latestError = { code: ErrorCode.AuthRequired, message };
         broadcast({ type: "error", code: ErrorCode.AuthRequired, message });
@@ -281,6 +301,68 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
       reportFailure(error);
     } finally {
       setLoading(false);
+    }
+  }
+
+  function setBrowserLoginActive(active: boolean): void {
+    latestBrowserLogin = active;
+    broadcast({ type: "browserLoginState", active });
+  }
+
+  async function beginBrowserLogin(): Promise<void> {
+    loginAbort?.abort();
+    const controller = new AbortController();
+    loginAbort = controller;
+    const generation = ++loginGeneration;
+    try {
+      const session = browserLoginClient.startLogin();
+      await openExternal(session.loginUrl);
+      if (generation !== loginGeneration || controller.signal.aborted) return;
+      setBrowserLoginActive(true);
+      const result = await browserLoginClient.pollForResult(
+        { uuid: session.uuid, verifier: session.verifier },
+        controller.signal,
+      );
+      if (generation !== loginGeneration || controller.signal.aborted) return;
+      await browserAuthStore.write({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        cachedEmail: null,
+      });
+      if (generation !== loginGeneration || controller.signal.aborted) {
+        await browserAuthStore.clear().catch(() => undefined);
+        return;
+      }
+      auth.clearMemory();
+      await publishDiagnosis();
+      await refresh(true);
+    } catch (error) {
+      if (generation !== loginGeneration || controller.signal.aborted) return;
+      reportFailure(error);
+    } finally {
+      if (generation === loginGeneration) {
+        if (loginAbort === controller) loginAbort = null;
+        setBrowserLoginActive(false);
+      }
+    }
+  }
+
+  function cancelBrowserLogin(): void {
+    loginGeneration += 1;
+    loginAbort?.abort();
+    loginAbort = null;
+    setBrowserLoginActive(false);
+  }
+
+  async function signOutBrowserAuth(): Promise<void> {
+    cancelBrowserLogin();
+    try {
+      await browserAuthStore.clear();
+      auth.clearMemory();
+      await publishDiagnosis();
+      await refresh(true);
+    } catch (error) {
+      reportFailure(error);
     }
   }
 
@@ -329,6 +411,15 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
         return;
       case "syncIdeAuth":
         await syncIdeAuth();
+        return;
+      case "browserLogin":
+        await beginBrowserLogin();
+        return;
+      case "cancelBrowserLogin":
+        cancelBrowserLogin();
+        return;
+      case "signOutBrowserAuth":
+        await signOutBrowserAuth();
         return;
       case "updateConfig":
         await applyConfig(sanitizePatch(message.config));
@@ -505,6 +596,9 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     if (closed) return;
     closed = true;
     clearInterval(keepaliveTimer);
+    loginGeneration += 1;
+    loginAbort?.abort();
+    loginAbort = null;
     poller.dispose();
     auth.clearMemory();
     for (const client of sseClients) {
@@ -527,6 +621,18 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     token,
     close,
   };
+}
+
+async function openSystemBrowser(url: string): Promise<void> {
+  if (process.platform === "darwin") {
+    await execFileAsync("/usr/bin/open", [url]);
+    return;
+  }
+  if (process.platform === "win32") {
+    await execFileAsync("cmd", ["/c", "start", "", url], { windowsHide: true });
+    return;
+  }
+  await execFileAsync("xdg-open", [url]);
 }
 
 function writeSse(client: ServerResponse, message: ExtensionToWebviewMessage): void {
@@ -715,6 +821,9 @@ function isInboundCommand(value: unknown): value is WebviewToExtensionMessage {
     type === "refresh" ||
     type === "openSettings" ||
     type === "syncIdeAuth" ||
+    type === "browserLogin" ||
+    type === "cancelBrowserLogin" ||
+    type === "signOutBrowserAuth" ||
     type === "updateExchangeRates" ||
     type === "updateConfig"
   );
