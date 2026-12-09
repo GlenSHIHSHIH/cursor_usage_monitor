@@ -1,0 +1,326 @@
+import * as vscode from "vscode";
+import { AuthProvider } from "./auth/auth-provider";
+import { StateDbReader } from "./auth/state-db";
+import { TokenRefresher } from "./auth/refresh";
+import { ConnectClient } from "./api/connect-client";
+import { DashboardRestClient } from "./api/rest-client";
+import { sanitizeExtensionConfig } from "./core/config";
+import { CommandId, ViewId } from "./core/contracts";
+import { ExchangeRateService } from "./core/exchange-rate";
+import { SnapshotCache } from "./core/cache";
+import { resolveLanguage, type ResolvedLanguage } from "./core/format";
+import { SnapshotMerger } from "./core/merge-snapshot";
+import { UsagePoller } from "./core/poller";
+import { redactSecrets } from "./core/redact";
+import { highestThreshold } from "./core/thresholds";
+import { ErrorCode, UsageMonitorError, type ExchangeRateState, type ExtensionConfig, type UsageSnapshot } from "./core/types";
+import { UsageService } from "./core/usage-service";
+import { StatusBarView } from "./ui/statusBar/status-bar";
+import { DashboardView } from "./ui/webview/panel";
+import type { ExtensionConfigUpdate } from "./ui/webview/protocol";
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  const output = vscode.window.createOutputChannel("Cursor Usage Monitor");
+  const log = (line: string) => output.appendLine(redactSecrets(line));
+  const auth = new AuthProvider({
+    stateDb: new StateDbReader(),
+    refresher: new TokenRefresher(),
+  });
+  const cache = new SnapshotCache(context.globalState);
+  const exchangeRates = new ExchangeRateService(context.globalState);
+  let rateUpdate: Promise<void> | null = null;
+  const service = new UsageService({
+    auth,
+    connect: new ConnectClient(),
+    rest: new DashboardRestClient(),
+    merger: new SnapshotMerger(),
+    cache,
+  });
+  const statusBar = new StatusBarView();
+  let current: UsageSnapshot | null = null;
+
+  const dashboard = new DashboardView(context.extensionUri, {
+    refresh: async () => {
+      await refresh(true);
+    },
+    openSettings: () => {
+      void vscode.commands.executeCommand("workbench.action.openSettings", "cursorUsageMonitor");
+    },
+    syncIdeAuth: () => syncIdeAuth(),
+    updateConfig: (patch) => applyConfig(patch),
+    updateExchangeRates: () => updateExchangeRates(),
+    ready: () => publishState(),
+  });
+
+  const poller = new UsagePoller({
+    getConfig: readConfig,
+    refreshOnce: () => service.refresh(),
+    onError: (error) => reportFailure(error),
+  });
+
+  context.subscriptions.push(
+    output,
+    statusBar,
+    dashboard,
+    { dispose: () => auth.clearMemory() },
+    vscode.window.registerWebviewViewProvider(ViewId.dashboard, dashboard, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand(CommandId.refresh, () => refresh(true)),
+    vscode.commands.registerCommand(CommandId.openDashboard, () => openDashboard()),
+    vscode.commands.registerCommand(CommandId.syncIdeAuth, () => syncIdeAuth()),
+    vscode.commands.registerCommand(CommandId.updateExchangeRates, () => updateExchangeRates()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("cursorUsageMonitor")) return;
+      const config = readConfig();
+      statusBar.setVisible(readShowStatusBar());
+      statusBar.applyPresentation(config, exchangeRates.getState(), vscode.env.language);
+      poller.applyConfig(config);
+      dashboard.renderConfig(config);
+      if (current) {
+        statusBar.render(current, highestThreshold(current));
+      }
+    }),
+    poller.onDidUpdate((snapshot) => {
+      current = snapshot;
+      statusBar.render(snapshot, highestThreshold(snapshot));
+      dashboard.renderSnapshot(snapshot);
+    }),
+    poller,
+  );
+
+  const initial = readConfig();
+  statusBar.setVisible(readShowStatusBar());
+  statusBar.applyPresentation(initial, exchangeRates.getState(), vscode.env.language);
+  dashboard.renderConfig(initial);
+  dashboard.renderExchangeRates(exchangeRates.getState());
+  poller.applyConfig(initial);
+  current = await cache.load();
+  if (current) {
+    statusBar.render(current, highestThreshold(current));
+    dashboard.renderSnapshot(current);
+  }
+  poller.start();
+
+  function publishState(): void {
+    const config = readConfig();
+    statusBar.applyPresentation(config, exchangeRates.getState(), vscode.env.language);
+    dashboard.renderConfig(config);
+    dashboard.renderExchangeRates(exchangeRates.getState());
+    if (current) {
+      statusBar.render(current, highestThreshold(current));
+      dashboard.renderSnapshot(current);
+    }
+    void publishDiagnosis();
+  }
+
+  function updateExchangeRates(): Promise<void> {
+    if (rateUpdate) return rateUpdate;
+    const run = refreshExchangeRates().finally(() => {
+      rateUpdate = null;
+    });
+    rateUpdate = run;
+    return run;
+  }
+
+  async function refreshExchangeRates(): Promise<void> {
+    const language = activeLanguage();
+    const copy = HOST_MESSAGES[language];
+    try {
+      const state = await exchangeRates.fetchLatest();
+      publishRates(state);
+      void vscode.window.showInformationMessage(copy.ratesUpdated);
+    } catch (error) {
+      publishRates(exchangeRates.getState());
+      const message = copy.ratesUpdateFailed;
+      log(error instanceof Error ? error.message : message);
+      dashboard.renderError(ErrorCode.UpstreamFailed, message);
+      void vscode.window.showWarningMessage(message);
+    }
+  }
+
+  function publishRates(state: ExchangeRateState): void {
+    const config = readConfig();
+    statusBar.applyPresentation(config, state, vscode.env.language);
+    dashboard.renderExchangeRates(state);
+    if (current) {
+      statusBar.render(current, highestThreshold(current));
+    }
+  }
+
+  async function publishDiagnosis(): Promise<void> {
+    try {
+      const diagnosis = await auth.diagnose();
+      dashboard.renderDiagnosis(diagnosis);
+    } catch (error) {
+      reportFailure(error);
+    }
+  }
+
+  async function refresh(manual: boolean): Promise<boolean> {
+    if (manual) dashboard.renderLoading(true);
+    try {
+      await poller.refresh();
+      return true;
+    } catch (error) {
+      reportFailure(error);
+      return false;
+    } finally {
+      if (manual) dashboard.renderLoading(false);
+    }
+  }
+
+  function reportFailure(error: unknown): void {
+    const coded = error instanceof UsageMonitorError ? error : null;
+    const message = coded ? coded.message : "Unable to refresh usage.";
+    log(message);
+    dashboard.renderError(coded?.code ?? ErrorCode.UpstreamFailed, message);
+    if (!current) statusBar.renderProblem(coded?.code === ErrorCode.AuthRequired ? "signed-out" : "unavailable");
+  }
+
+  async function openDashboard(): Promise<void> {
+    dashboard.openInSidePanel();
+  }
+
+  async function syncIdeAuth(): Promise<void> {
+    const language = activeLanguage();
+    const copy = HOST_MESSAGES[language];
+    await openDashboard();
+    dashboard.renderLoading(true);
+    try {
+      auth.clearMemory();
+      const diagnosis = await auth.diagnose();
+      dashboard.renderDiagnosis(diagnosis);
+      const signedInLocally =
+        diagnosis.source === "local_db" && (diagnosis.accessTokenPresent || diagnosis.sessionCookiePresent);
+      if (!signedInLocally) {
+        const message = copy.noLocalLogin;
+        dashboard.renderError(ErrorCode.AuthRequired, message);
+        void vscode.window.showInformationMessage(message);
+        return;
+      }
+      const refreshed = await refresh(true);
+      if (!refreshed) return;
+      const email = diagnosis.emailMasked;
+      const message = email ? copy.syncedAuthWithEmail(email) : copy.syncedAuth;
+      void vscode.window.showInformationMessage(message);
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      dashboard.renderLoading(false);
+    }
+  }
+
+  async function applyConfig(patch: ExtensionConfigUpdate): Promise<void> {
+    const config = vscode.workspace.getConfiguration("cursorUsageMonitor");
+    const target = vscode.ConfigurationTarget.Global;
+    if (patch.pollIntervalSeconds != null) {
+      const next = sanitizeExtensionConfig({ pollIntervalSeconds: patch.pollIntervalSeconds }).pollIntervalSeconds;
+      await config.update("pollIntervalSeconds", next, target);
+    }
+    if (patch.language) await config.update("language", patch.language, target);
+    if (patch.currency) await config.update("currency", patch.currency, target);
+  }
+
+  function activeLanguage(): ResolvedLanguage {
+    return resolveLanguage(readConfig().language, vscode.env.language);
+  }
+}
+
+export function deactivate(): void {
+  // Subscriptions dispose the poller, views, and in-memory credentials.
+}
+
+interface HostMessages {
+  readonly ratesUpdated: string;
+  readonly ratesUpdateFailed: string;
+  readonly noLocalLogin: string;
+  readonly syncedAuth: string;
+  readonly syncedAuthWithEmail: (email: string) => string;
+}
+
+const HOST_MESSAGES: Readonly<Record<ResolvedLanguage, HostMessages>> = {
+  "zh-TW": {
+    ratesUpdated: "已更新線上匯率",
+    ratesUpdateFailed: "無法更新線上匯率，已保留先前匯率。",
+    noLocalLogin: "未偵測到本機 Cursor 登入憑證。請先在 Cursor IDE 登入。",
+    syncedAuth: "已取得 Cursor IDE 認證",
+    syncedAuthWithEmail: (email) => `已取得 Cursor IDE 認證（${email}）`,
+  },
+  "zh-CN": {
+    ratesUpdated: "已更新在线汇率",
+    ratesUpdateFailed: "无法更新在线汇率，已保留先前汇率。",
+    noLocalLogin: "未检测到本地 Cursor 登录凭证。请先在 Cursor IDE 登录。",
+    syncedAuth: "已同步 Cursor IDE 认证",
+    syncedAuthWithEmail: (email) => `已同步 Cursor IDE 认证（${email}）`,
+  },
+  en: {
+    ratesUpdated: "Exchange rates updated",
+    ratesUpdateFailed: "Unable to update exchange rates. The previous rates were kept.",
+    noLocalLogin: "No local Cursor IDE login was found. Sign in to Cursor first.",
+    syncedAuth: "Synced Cursor IDE auth",
+    syncedAuthWithEmail: (email) => `Synced Cursor IDE auth (${email})`,
+  },
+  ja: {
+    ratesUpdated: "オンライン為替レートを更新しました",
+    ratesUpdateFailed: "為替レートを更新できませんでした。以前のレートを保持しています。",
+    noLocalLogin: "ローカルの Cursor ログイン情報が見つかりません。先に Cursor IDE でサインインしてください。",
+    syncedAuth: "Cursor IDE 認証を同期しました",
+    syncedAuthWithEmail: (email) => `Cursor IDE 認証を同期しました（${email}）`,
+  },
+  ko: {
+    ratesUpdated: "온라인 환율이 업데이트되었습니다",
+    ratesUpdateFailed: "환율을 업데이트할 수 없어 이전 환율을 유지했습니다.",
+    noLocalLogin: "로컬 Cursor 로그인 자격 증명을 찾을 수 없습니다. 먼저 Cursor IDE에서 로그인하세요.",
+    syncedAuth: "Cursor IDE 인증을 동기화했습니다",
+    syncedAuthWithEmail: (email) => `Cursor IDE 인증을 동기화했습니다 (${email})`,
+  },
+  es: {
+    ratesUpdated: "Tipos de cambio actualizados",
+    ratesUpdateFailed: "No se pudieron actualizar los tipos de cambio. Se mantuvieron los anteriores.",
+    noLocalLogin: "No se encontró un inicio de sesión local de Cursor IDE. Inicia sesión en Cursor primero.",
+    syncedAuth: "Autenticación de Cursor IDE sincronizada",
+    syncedAuthWithEmail: (email) => `Autenticación de Cursor IDE sincronizada (${email})`,
+  },
+  fr: {
+    ratesUpdated: "Taux de change mis à jour",
+    ratesUpdateFailed: "Impossible de mettre à jour les taux de change. Les taux précédents ont été conservés.",
+    noLocalLogin: "Aucune connexion locale à Cursor IDE détectée. Connectez-vous d'abord à Cursor.",
+    syncedAuth: "Authentification Cursor IDE synchronisée",
+    syncedAuthWithEmail: (email) => `Authentification Cursor IDE synchronisée (${email})`,
+  },
+  de: {
+    ratesUpdated: "Wechselkurse aktualisiert",
+    ratesUpdateFailed: "Wechselkurse konnten nicht aktualisiert werden. Vorherige Kurse wurden beibehalten.",
+    noLocalLogin: "Keine lokale Cursor IDE-Anmeldung gefunden. Melde dich zuerst in Cursor an.",
+    syncedAuth: "Cursor IDE-Authentifizierung synchronisiert",
+    syncedAuthWithEmail: (email) => `Cursor IDE-Authentifizierung synchronisiert (${email})`,
+  },
+  "pt-BR": {
+    ratesUpdated: "Taxas de câmbio atualizadas",
+    ratesUpdateFailed: "Não foi possível atualizar as taxas de câmbio. As taxas anteriores foram mantidas.",
+    noLocalLogin: "Nenhum login local do Cursor IDE foi encontrado. Entre no Cursor primeiro.",
+    syncedAuth: "Autenticação do Cursor IDE sincronizada",
+    syncedAuthWithEmail: (email) => `Autenticação do Cursor IDE sincronizada (${email})`,
+  },
+  ru: {
+    ratesUpdated: "Курсы валют обновлены",
+    ratesUpdateFailed: "Не удалось обновить курсы валют. Сохранены предыдущие значения.",
+    noLocalLogin: "Локальный вход в Cursor IDE не найден. Сначала войдите в Cursor.",
+    syncedAuth: "Авторизация Cursor IDE синхронизирована",
+    syncedAuthWithEmail: (email) => `Авторизация Cursor IDE синхронизирована (${email})`,
+  },
+};
+
+function readConfig(): ExtensionConfig {
+  const config = vscode.workspace.getConfiguration("cursorUsageMonitor");
+  return sanitizeExtensionConfig({
+    pollIntervalSeconds: config.get<number>("pollIntervalSeconds"),
+    language: config.get<string>("language"),
+    currency: config.get<string>("currency"),
+  });
+}
+
+function readShowStatusBar(): boolean {
+  return vscode.workspace.getConfiguration("cursorUsageMonitor").get<boolean>("showStatusBar", true) !== false;
+}

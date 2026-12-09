@@ -1,0 +1,38 @@
+# dependencies
+node_modules/
+dist/
+dist-app/
+*.vsix
+*.tsbuildinfo
+.DS_Store
+coverage/
+.vscode-test/
+*.log
+test
+docs
+
+# build files
+cursor-usage-monitor-0.1.0.vsix
+
+# VS Code reads these beside package.json; canonical copies live in locales/nls/.
+/package.nls.json
+/package.nls.*.json
+
+# secrets, env & local databases
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.vscdb
+*.vscdb-wal
+*.vscdb-shm
+*.sqlite
+*.sqlite3
+*.db
+state.json
+node-path.txt
+tmp/
+*.tmp
+upload
+.vscodeignore

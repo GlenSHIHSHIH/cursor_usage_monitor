@@ -1,0 +1,206 @@
+{
+  "name": "cursor-usage-monitor",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "local",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#14151a",
+    "theme": "dark"
+  },
+  "qna": "marketplace",
+  "sponsor": {
+    "url": "https://ko-fi.com/M5I62BSS6T"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": [
+    "cursor",
+    "usage",
+    "monitor",
+    "quota",
+    "tokens",
+    "grok",
+    "spending",
+    "ai",
+    "analytics"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "cursorUsageMonitor.refresh",
+        "title": "%command.refresh.title%",
+        "icon": "$(refresh)",
+        "category": "%command.category%"
+      },
+      {
+        "command": "cursorUsageMonitor.openDashboard",
+        "title": "%command.openDashboard.title%",
+        "icon": "$(pulse)",
+        "category": "%command.category%"
+      },
+      {
+        "command": "cursorUsageMonitor.syncIdeAuth",
+        "title": "%command.syncIdeAuth.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "cursorUsageMonitor.updateExchangeRates",
+        "title": "%command.updateExchangeRates.title%",
+        "category": "%command.category%"
+      }
+    ],
+    "configuration": {
+      "title": "%config.title%",
+      "properties": {
+        "cursorUsageMonitor.pollIntervalSeconds": {
+          "type": "number",
+          "default": 60,
+          "minimum": 15,
+          "maximum": 900,
+          "description": "%config.pollIntervalSeconds.description%"
+        },
+        "cursorUsageMonitor.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "zh-TW",
+            "zh-CN",
+            "en",
+            "ja",
+            "ko",
+            "es",
+            "fr",
+            "de",
+            "pt-BR",
+            "ru"
+          ],
+          "enumDescriptions": [
+            "%config.language.auto%",
+            "%config.language.zh-TW%",
+            "%config.language.zh-CN%",
+            "%config.language.en%",
+            "%config.language.ja%",
+            "%config.language.ko%",
+            "%config.language.es%",
+            "%config.language.fr%",
+            "%config.language.de%",
+            "%config.language.pt-BR%",
+            "%config.language.ru%"
+          ],
+          "default": "auto",
+          "description": "%config.language.description%"
+        },
+        "cursorUsageMonitor.currency": {
+          "type": "string",
+          "enum": [
+            "USD",
+            "TWD",
+            "JPY",
+            "CNY",
+            "HKD",
+            "EUR",
+            "GBP"
+          ],
+          "default": "USD",
+          "description": "%config.currency.description%"
+        },
+        "cursorUsageMonitor.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.showStatusBar.description%"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "cursorUsageMonitor",
+          "title": "%view.container.title%",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "cursorUsageMonitor": [
+        {
+          "type": "webview",
+          "id": "cursorUsageMonitor.dashboard",
+          "name": "%view.dashboard.name%"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "cursorUsageMonitor.openDashboard",
+        "key": "ctrl+alt+u",
+        "mac": "cmd+alt+u"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "cursorUsageMonitor.openDashboard",
+          "when": "true",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "cursorUsageMonitor.openDashboard",
+          "when": "true",
+          "group": "navigation@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "cursorUsageMonitor.openDashboard",
+          "when": "view == cursorUsageMonitor.dashboard",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cursorUsageMonitor.refresh",
+          "when": "view == cursorUsageMonitor.dashboard",
+          "group": "navigation@2"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.config.mjs",
+    "build:webview": "node esbuild.config.mjs --webview",
+    "build:menubar": "npm run build && node menubar/build-app.mjs",
+    "test": "vitest run",
+    "package:vsix": "npm run build && node scripts/package-vsix.mjs"
+  },
+  "dependencies": {
+    "sql.js": "1.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "18.19.130",
+    "@types/vscode": "1.85.0",
+    "@unocss/cli": "0.65.4",
+    "@vscode/vsce": "3.9.2",
+    "esbuild": "0.25.12",
+    "preact": "10.29.8",
+    "typescript": "5.9.3",
+    "unocss": "0.65.4",
+    "vitest": "3.2.7"
+  }
+}
