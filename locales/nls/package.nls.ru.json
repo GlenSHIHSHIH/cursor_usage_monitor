@@ -23,5 +23,9 @@
   "config.currency.description": "Валюта отображения расходов. Суммы хранятся в USD и конвертируются по онлайн-курсу или встроенному курсу.",
   "config.showStatusBar.description": "Показывать индикатор использования в нижней строке состояния. По умолчанию отображается.",
   "view.container.title": "Использование",
-  "view.dashboard.name": "Панель"
+  "view.dashboard.name": "Панель",
+  "config.dualCurrency.description": "Показывает USD как основную сумму и выбранную валюту как ориентир, если она не USD.",
+  "config.themeAccent.description": "Акцентный цвет панели. host следует теме редактора.",
+  "config.fontScale.description": "Масштаб шрифта панели.",
+  "config.layoutPreset.description": "Предустановка макета. custom сохраняет переключатели структуры."
 }

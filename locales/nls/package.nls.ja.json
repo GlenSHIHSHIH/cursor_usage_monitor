@@ -23,5 +23,9 @@
   "config.currency.description": "利用額の表示通貨。金額は USD で保存され、オンラインレートまたは内蔵レートで換算されます。",
   "config.showStatusBar.description": "下部のステータスバーに使用状況インジケーターを表示します。既定では表示されます。",
   "view.container.title": "使用状況",
-  "view.dashboard.name": "ダッシュボード"
+  "view.dashboard.name": "ダッシュボード",
+  "config.dualCurrency.description": "主金額を USD で表示し、表示通貨が USD 以外のときは参考通貨も併記します。",
+  "config.themeAccent.description": "ダッシュボードのアクセントカラー。host はエディターのテーマに従います。",
+  "config.fontScale.description": "ダッシュボードの文字サイズ。",
+  "config.layoutPreset.description": "ダッシュボードのレイアウトプリセット。custom は各セクションの表示切替を保持します。"
 }

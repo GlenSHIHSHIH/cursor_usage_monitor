@@ -93,6 +93,39 @@ export const DISPLAY_CURRENCIES = ["USD", "TWD", "JPY", "CNY", "HKD", "EUR", "GB
 
 export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
 
+export const THEME_ACCENTS = ["host", "blue", "emerald", "amber", "purple", "cyan", "rose"] as const;
+
+export type ThemeAccent = (typeof THEME_ACCENTS)[number];
+
+export const FONT_SCALES = ["sm", "md", "lg", "xl"] as const;
+
+export type FontScale = (typeof FONT_SCALES)[number];
+
+export const LAYOUT_PRESETS = ["compact", "standard", "full", "custom"] as const;
+
+export type LayoutPreset = (typeof LAYOUT_PRESETS)[number];
+
+/** 儀表板區塊開關。缺省時全部顯示。 */
+export interface LayoutStructureConfig {
+  readonly showPacingMarker: boolean;
+  readonly showRecentCallSummary: boolean;
+  readonly showTrendChart: boolean;
+  readonly showMonthlyChart: boolean;
+  readonly showOnDemand: boolean;
+  readonly showCreditGrants: boolean;
+  readonly showRankings: boolean;
+}
+
+export const DEFAULT_LAYOUT_STRUCTURE = {
+  showPacingMarker: true,
+  showRecentCallSummary: true,
+  showTrendChart: true,
+  showMonthlyChart: true,
+  showOnDemand: true,
+  showCreditGrants: true,
+  showRankings: true,
+} as const satisfies LayoutStructureConfig;
+
 /**
  * 以 USD 為基準的匯率快照。`rates[currency]` 表示 1 USD 可兌換的該幣別數量。
  * `source: "fallback"` 代表尚未成功取得線上匯率，數值來自內建備援。
@@ -108,12 +141,23 @@ export interface ExtensionConfig {
   readonly pollIntervalSeconds: number;
   readonly language: DisplayLanguage;
   readonly currency: DisplayCurrency;
+  /** `true` 時以 USD 為主金額，currency 不是 USD 時附上參考幣別，例如 `$65.06 ≈ NT$2,145`。 */
+  readonly dualCurrency: boolean;
+  readonly themeAccent: ThemeAccent;
+  readonly fontScale: FontScale;
+  readonly layoutPreset: LayoutPreset;
+  readonly structure: LayoutStructureConfig;
 }
 
 export const DEFAULT_EXTENSION_CONFIG = {
   pollIntervalSeconds: DEFAULT_POLL_INTERVAL_SECONDS,
   language: "auto",
   currency: "USD",
+  dualCurrency: true,
+  themeAccent: "host",
+  fontScale: "md",
+  layoutPreset: "standard",
+  structure: DEFAULT_LAYOUT_STRUCTURE,
 } as const satisfies ExtensionConfig;
 
 /**
@@ -256,6 +300,116 @@ export interface CallEventsSnapshot {
   readonly events: readonly UsageCallEvent[];
 }
 
+export const STATS_RANGE_PRESETS = ["cycle", "today", "1d", "7d", "14d", "30d", "custom"] as const;
+
+export type StatsRangePreset = (typeof STATS_RANGE_PRESETS)[number];
+
+export interface StatsQuery {
+  readonly range: StatsRangePreset;
+  readonly customStartMs?: number;
+  readonly customEndMs?: number;
+}
+
+/** 一個時間桶的用量。`cost === null` 表示該桶沒有金額。 */
+export interface UsageTrendPoint {
+  readonly bucketStart: IsoDateTime;
+  readonly label: string;
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly cost: Money | null;
+  readonly calls: number;
+}
+
+export interface StatsRankingItem {
+  readonly key: string;
+  readonly label: string;
+  readonly sublabel: string | null;
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly cost: Money | null;
+  readonly calls: number;
+}
+
+export interface StatsReport {
+  readonly range: StatsRangePreset;
+  readonly periodStart: IsoDateTime;
+  readonly periodEnd: IsoDateTime;
+  readonly granularity: "hour" | "day";
+  readonly fetchedAt: IsoDateTime;
+  readonly usage: AggregatedTokenUsage;
+  readonly totalCalls: number;
+  readonly trend: readonly UsageTrendPoint[];
+  readonly peakPoint: UsageTrendPoint | null;
+  readonly modelRankings: readonly StatsRankingItem[];
+  readonly sessionRankings: readonly StatsRankingItem[];
+  readonly projectRankings: readonly StatsRankingItem[];
+}
+
+export interface MonthlyUsageBar {
+  /** 1..12 */
+  readonly month: number;
+  readonly totalTokens: number;
+  readonly totalCost: Money | null;
+  readonly calls: number;
+  readonly topModels: readonly {
+    readonly model: string;
+    readonly totalTokens: number;
+    readonly cost: Money | null;
+  }[];
+}
+
+export interface MonthlyHistoryReport {
+  readonly year: number;
+  readonly fetchedAt: IsoDateTime;
+  readonly months: readonly MonthlyUsageBar[];
+}
+
+/**
+ * 本機 transcript session。
+ * `id` 是 UUID 或 transcript 檔名（不含路徑）。
+ */
+export interface LocalSessionItem {
+  readonly id: string;
+  readonly projectSlug: string;
+  readonly projectName: string;
+  readonly title: string;
+  readonly updatedAt: IsoDateTime;
+  readonly sizeBytes: number;
+  readonly subagentCount: number;
+  readonly messageCount: number;
+  readonly deletable: boolean;
+}
+
+export interface LocalSessionsSnapshot {
+  readonly scannedAt: IsoDateTime;
+  readonly totalCount: number;
+  readonly totalSizeBytes: number;
+  readonly sessions: readonly LocalSessionItem[];
+}
+
+export interface DeleteSessionsResult {
+  readonly deletedIds: readonly string[];
+  readonly failedIds: readonly string[];
+  readonly freedBytes: number;
+}
+
+export type VersionUpdateStatus = "idle" | "checking" | "up_to_date" | "update_available" | "error";
+
+export interface VersionUpdateState {
+  readonly currentVersion: string;
+  readonly latestVersion: string | null;
+  readonly updateAvailable: boolean;
+  readonly releaseUrl: string;
+  readonly checkedAt: IsoDateTime | null;
+  readonly status: VersionUpdateStatus;
+}
+
 /**
  * 正規化快照。Grok Bot 週配額放在 `grokWeekly`，不與 Cursor Models 加總。
  * `grokWeekly === null` 表示隱藏該池。
@@ -284,6 +438,14 @@ export interface UsageSnapshot {
 export type UsageSnapshotIsSecretFree = AssertSecretFree<UsageSnapshot>;
 export type ExtensionConfigIsSecretFree = AssertSecretFree<ExtensionConfig>;
 export type ExchangeRateStateIsSecretFree = AssertSecretFree<ExchangeRateState>;
+export type LayoutStructureConfigIsSecretFree = AssertSecretFree<LayoutStructureConfig>;
+export type StatsQueryIsSecretFree = AssertSecretFree<StatsQuery>;
+export type StatsReportIsSecretFree = AssertSecretFree<StatsReport>;
+export type MonthlyHistoryReportIsSecretFree = AssertSecretFree<MonthlyHistoryReport>;
+export type LocalSessionItemIsSecretFree = AssertSecretFree<LocalSessionItem>;
+export type LocalSessionsSnapshotIsSecretFree = AssertSecretFree<LocalSessionsSnapshot>;
+export type DeleteSessionsResultIsSecretFree = AssertSecretFree<DeleteSessionsResult>;
+export type VersionUpdateStateIsSecretFree = AssertSecretFree<VersionUpdateState>;
 
 export const ErrorCode = {
   AuthDbNotFound: "AUTH_DB_NOT_FOUND",

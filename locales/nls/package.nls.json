@@ -23,5 +23,9 @@
   "config.currency.description": "Currency used to display spend. Amounts are stored in USD and converted with the live rate or the built-in rate.",
   "config.showStatusBar.description": "Show the usage indicator in the bottom status bar. Shown by default.",
   "view.container.title": "Usage",
-  "view.dashboard.name": "Dashboard"
+  "view.dashboard.name": "Dashboard",
+  "config.dualCurrency.description": "Show USD as the primary amount and the selected currency as a reference when currency is not USD.",
+  "config.themeAccent.description": "Dashboard accent color. host follows the editor theme.",
+  "config.fontScale.description": "Dashboard font scale.",
+  "config.layoutPreset.description": "Dashboard layout preset. custom keeps the structure toggles."
 }

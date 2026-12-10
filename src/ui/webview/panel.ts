@@ -1,9 +1,21 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { isDisplayCurrency, isDisplayLanguage } from "../../core/config";
+import { isDisplayCurrency, isDisplayLanguage, isFontScale, isLayoutPreset, isThemeAccent } from "../../core/config";
 import type { IDashboardView } from "../../core/contracts";
 import { resolveLanguage, type ResolvedLanguage } from "../../core/format";
-import type { ErrorCode, ExchangeRateState, ExtensionConfig, UsageSnapshot } from "../../core/types";
+import {
+  STATS_RANGE_PRESETS,
+  type ErrorCode,
+  type ExchangeRateState,
+  type ExtensionConfig,
+  type LayoutStructureConfig,
+  type LocalSessionsSnapshot,
+  type MonthlyHistoryReport,
+  type StatsQuery,
+  type StatsReport,
+  type UsageSnapshot,
+  type VersionUpdateState,
+} from "../../core/types";
 import type { AuthDiagnosis } from "../../auth/types";
 import {
   type ExtensionConfigUpdate,
@@ -21,6 +33,12 @@ export interface DashboardHandlers {
   updateConfig(patch: ExtensionConfigUpdate): Promise<void>;
   updateExchangeRates(): Promise<void>;
   ready(): void;
+  queryStats(query: StatsQuery): Promise<void>;
+  queryMonthlyHistory(year: number): Promise<void>;
+  scanLocalSessions(): Promise<void>;
+  deleteLocalSessions(ids: readonly string[]): Promise<void>;
+  checkUpdates(force: boolean): Promise<void>;
+  openExternalUrl(url: string): Promise<void>;
 }
 
 interface LatestViewState {
@@ -31,6 +49,12 @@ interface LatestViewState {
   loading?: boolean;
   browserLoginActive?: boolean;
   error?: { code: ErrorCode; message: string };
+  statsReport?: StatsReport;
+  statsLoading?: boolean;
+  monthlyHistory?: MonthlyHistoryReport;
+  localSessions?: LocalSessionsSnapshot;
+  localSessionsLoading?: boolean;
+  versionUpdate?: VersionUpdateState;
 }
 
 export class DashboardView implements IDashboardView, vscode.WebviewViewProvider {
@@ -41,6 +65,7 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
   private panelMessage: vscode.Disposable | undefined;
   private panelLifecycle: vscode.Disposable | undefined;
   private readonly latest: LatestViewState = {};
+  private configChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -85,7 +110,7 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
       },
     );
     this.panel = panel;
-    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, "media", "icon.svg");
+    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, "media", "icon.png");
     panel.webview.html = this.html(panel.webview);
     this.panelMessage = this.bind(panel.webview);
     this.panelLifecycle = panel.onDidDispose(() => {
@@ -129,6 +154,30 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
     this.post({ type: "error", code, message });
   }
 
+  renderStatsReport(report: StatsReport): void {
+    this.post({ type: "statsReport", report });
+  }
+
+  renderStatsLoading(active: boolean): void {
+    this.post({ type: "statsLoading", active });
+  }
+
+  renderMonthlyHistory(history: MonthlyHistoryReport): void {
+    this.post({ type: "monthlyHistory", history });
+  }
+
+  renderLocalSessions(sessions: LocalSessionsSnapshot): void {
+    this.post({ type: "localSessions", sessions });
+  }
+
+  renderLocalSessionsLoading(active: boolean): void {
+    this.post({ type: "localSessionsLoading", active });
+  }
+
+  renderVersionUpdate(state: VersionUpdateState): void {
+    this.post({ type: "versionUpdate", state });
+  }
+
   dispose(): void {
     this.viewMessage?.dispose();
     this.viewLifecycle?.dispose();
@@ -146,8 +195,9 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
 
   private bind(webview: vscode.Webview): vscode.Disposable {
     return webview.onDidReceiveMessage((message: unknown) => {
-      if (!isInbound(message)) return;
-      void this.dispatch(message, webview);
+      const command = normalizeCommand(message);
+      if (!command) return;
+      void this.dispatch(command, webview);
     });
   }
 
@@ -180,6 +230,24 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
       case "error":
         this.latest.error = { code: message.code, message: message.message };
         return;
+      case "statsReport":
+        this.latest.statsReport = message.report;
+        return;
+      case "statsLoading":
+        this.latest.statsLoading = message.active;
+        return;
+      case "monthlyHistory":
+        this.latest.monthlyHistory = message.history;
+        return;
+      case "localSessions":
+        this.latest.localSessions = message.sessions;
+        return;
+      case "localSessionsLoading":
+        this.latest.localSessionsLoading = message.active;
+        return;
+      case "versionUpdate":
+        this.latest.versionUpdate = message.state;
+        return;
       default:
         return;
     }
@@ -202,6 +270,14 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
     if (this.latest.error) {
       void webview.postMessage({ type: "error", code: this.latest.error.code, message: this.latest.error.message });
     }
+    if (this.latest.statsReport) void webview.postMessage({ type: "statsReport", report: this.latest.statsReport });
+    if (this.latest.statsLoading != null) void webview.postMessage({ type: "statsLoading", active: this.latest.statsLoading });
+    if (this.latest.monthlyHistory) void webview.postMessage({ type: "monthlyHistory", history: this.latest.monthlyHistory });
+    if (this.latest.localSessions) void webview.postMessage({ type: "localSessions", sessions: this.latest.localSessions });
+    if (this.latest.localSessionsLoading != null) {
+      void webview.postMessage({ type: "localSessionsLoading", active: this.latest.localSessionsLoading });
+    }
+    if (this.latest.versionUpdate) void webview.postMessage({ type: "versionUpdate", state: this.latest.versionUpdate });
   }
 
   private async dispatch(message: WebviewToExtensionMessage, webview: vscode.Webview): Promise<void> {
@@ -228,11 +304,34 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
       case "signOutBrowserAuth":
         await this.handlers.signOutBrowserAuth();
         return;
-      case "updateConfig":
-        await this.handlers.updateConfig(sanitizePatch(message.config));
+      case "updateConfig": {
+        const patch = sanitizePatch(message.config);
+        this.configChain = this.configChain
+          .catch(() => undefined)
+          .then(() => this.handlers.updateConfig(patch));
+        await this.configChain;
         return;
+      }
       case "updateExchangeRates":
         await this.handlers.updateExchangeRates();
+        return;
+      case "queryStats":
+        await this.handlers.queryStats(message.query);
+        return;
+      case "queryMonthlyHistory":
+        await this.handlers.queryMonthlyHistory(message.year);
+        return;
+      case "scanLocalSessions":
+        await this.handlers.scanLocalSessions();
+        return;
+      case "deleteLocalSessions":
+        await this.handlers.deleteLocalSessions(message.ids);
+        return;
+      case "checkUpdates":
+        await this.handlers.checkUpdates(message.force === true);
+        return;
+      case "openExternalUrl":
+        await this.handlers.openExternalUrl(message.url);
         return;
       default:
         return;
@@ -283,30 +382,90 @@ const PANEL_TITLES: Readonly<Record<ResolvedLanguage, string>> = {
   ru: "Панель использования",
 };
 
+const STRUCTURE_KEYS = [
+  "showPacingMarker",
+  "showRecentCallSummary",
+  "showTrendChart",
+  "showMonthlyChart",
+  "showOnDemand",
+  "showCreditGrants",
+  "showRankings",
+] as const satisfies readonly (keyof LayoutStructureConfig)[];
+
 function sanitizePatch(patch: ExtensionConfigUpdate): ExtensionConfigUpdate {
-  const next: {
-    pollIntervalSeconds?: number;
-    language?: ExtensionConfigUpdate["language"];
-    currency?: ExtensionConfigUpdate["currency"];
-  } = {};
-  if (typeof patch.pollIntervalSeconds === "number") next.pollIntervalSeconds = patch.pollIntervalSeconds;
+  const next: { -readonly [K in keyof ExtensionConfigUpdate]?: ExtensionConfigUpdate[K] } = {};
+  if (typeof patch.pollIntervalSeconds === "number" && Number.isFinite(patch.pollIntervalSeconds)) {
+    next.pollIntervalSeconds = patch.pollIntervalSeconds;
+  }
   if (isDisplayLanguage(patch.language)) next.language = patch.language;
   if (isDisplayCurrency(patch.currency)) next.currency = patch.currency;
+  if (typeof patch.dualCurrency === "boolean") next.dualCurrency = patch.dualCurrency;
+  if (isThemeAccent(patch.themeAccent)) next.themeAccent = patch.themeAccent;
+  if (isFontScale(patch.fontScale)) next.fontScale = patch.fontScale;
+  if (isLayoutPreset(patch.layoutPreset)) next.layoutPreset = patch.layoutPreset;
+  const structure = readStructure(patch.structure);
+  if (structure) next.structure = structure;
   return next;
 }
 
-function isInbound(value: unknown): value is WebviewToExtensionMessage {
-  if (!value || typeof value !== "object" || !("type" in value)) return false;
-  const type = (value as { type?: unknown }).type;
-  return (
-    type === "ready" ||
-    type === "refresh" ||
-    type === "openSettings" ||
-    type === "syncIdeAuth" ||
-    type === "browserLogin" ||
-    type === "cancelBrowserLogin" ||
-    type === "signOutBrowserAuth" ||
-    type === "updateExchangeRates" ||
-    type === "updateConfig"
-  );
+function readStructure(value: unknown): Partial<LayoutStructureConfig> | undefined {
+  if (!isRecord(value)) return undefined;
+  const next: { -readonly [K in keyof LayoutStructureConfig]?: boolean } = {};
+  let found = false;
+  for (const key of STRUCTURE_KEYS) {
+    const item = value[key];
+    if (typeof item !== "boolean") continue;
+    next[key] = item;
+    found = true;
+  }
+  return found ? next : undefined;
+}
+
+function normalizeCommand(value: unknown): WebviewToExtensionMessage | null {
+  if (!isRecord(value) || typeof value.type !== "string") return null;
+  switch (value.type) {
+    case "ready":
+    case "refresh":
+    case "openSettings":
+    case "syncIdeAuth":
+    case "browserLogin":
+    case "cancelBrowserLogin":
+    case "signOutBrowserAuth":
+    case "updateExchangeRates":
+    case "scanLocalSessions":
+      return { type: value.type };
+    case "updateConfig":
+      return isRecord(value.config) ? { type: "updateConfig", config: value.config as ExtensionConfigUpdate } : null;
+    case "queryStats":
+      return isStatsQuery(value.query) ? { type: "queryStats", query: value.query } : null;
+    case "queryMonthlyHistory":
+      return typeof value.year === "number" && Number.isFinite(value.year) ? { type: "queryMonthlyHistory", year: value.year } : null;
+    case "deleteLocalSessions":
+      return isStringList(value.ids) ? { type: "deleteLocalSessions", ids: value.ids } : null;
+    case "checkUpdates":
+      if (value.force != null && typeof value.force !== "boolean") return null;
+      return value.force == null ? { type: "checkUpdates" } : { type: "checkUpdates", force: value.force };
+    case "openExternalUrl":
+      return typeof value.url === "string" && value.url.length > 0 && value.url.length <= 2048
+        ? { type: "openExternalUrl", url: value.url }
+        : null;
+    default:
+      return null;
+  }
+}
+
+function isStatsQuery(value: unknown): value is StatsQuery {
+  if (!isRecord(value) || typeof value.range !== "string") return false;
+  if (!(STATS_RANGE_PRESETS as readonly string[]).includes(value.range)) return false;
+  if (value.customStartMs != null && (typeof value.customStartMs !== "number" || !Number.isFinite(value.customStartMs))) return false;
+  if (value.customEndMs != null && (typeof value.customEndMs !== "number" || !Number.isFinite(value.customEndMs))) return false;
+  return true;
+}
+
+function isStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length <= 500 && value.every((item) => typeof item === "string");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

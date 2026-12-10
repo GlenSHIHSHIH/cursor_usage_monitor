@@ -23,5 +23,9 @@
   "config.currency.description": "Währung für die Anzeige der Ausgaben. Beträge werden in USD gespeichert und mit dem Live- oder integrierten Kurs umgerechnet.",
   "config.showStatusBar.description": "Zeigt die Nutzungsanzeige in der unteren Statusleiste an. Standardmäßig eingeblendet.",
   "view.container.title": "Nutzung",
-  "view.dashboard.name": "Dashboard"
+  "view.dashboard.name": "Dashboard",
+  "config.dualCurrency.description": "Zeigt USD als Hauptbetrag und die gewählte Währung als Referenz, wenn sie nicht USD ist.",
+  "config.themeAccent.description": "Akzentfarbe des Dashboards. host folgt dem Editor-Design.",
+  "config.fontScale.description": "Schriftgröße des Dashboards.",
+  "config.layoutPreset.description": "Layout-Voreinstellung. custom behält die Struktur-Schalter."
 }

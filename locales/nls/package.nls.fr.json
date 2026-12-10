@@ -23,5 +23,9 @@
   "config.currency.description": "Devise utilisée pour afficher les dépenses. Les montants sont enregistrés en USD et convertis selon le taux en direct ou intégré.",
   "config.showStatusBar.description": "Affiche l'indicateur d'utilisation dans la barre d'état inférieure. Affiché par défaut.",
   "view.container.title": "Utilisation",
-  "view.dashboard.name": "Tableau de bord"
+  "view.dashboard.name": "Tableau de bord",
+  "config.dualCurrency.description": "Affiche l'USD comme montant principal et la devise choisie en référence lorsque ce n'est pas l'USD.",
+  "config.themeAccent.description": "Couleur d'accent du tableau de bord. host suit le thème de l'éditeur.",
+  "config.fontScale.description": "Taille du texte du tableau de bord.",
+  "config.layoutPreset.description": "Préréglage de mise en page. custom conserve les interrupteurs de structure."
 }

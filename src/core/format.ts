@@ -263,6 +263,32 @@ export function formatMoney(money: Money | null, currency: DisplayCurrency = "US
   return `${sign}${CURRENCY_SYMBOLS[currency]}${body}`;
 }
 
+/**
+ * 雙幣別顯示。
+ * `money == null` 時回傳 null。
+ * `dualCurrency` 且顯示幣別不是 USD 時，主金額為美元，次金額為 `≈` 加上換算結果。
+ * 其餘情況主金額為選定幣別，沒有次金額。
+ */
+export function formatDualMoney(
+  money: Money | null,
+  currency: DisplayCurrency,
+  rate: number,
+  dualCurrency: boolean,
+): { primary: string; secondary: string | null } | null {
+  if (money == null) return null;
+  if (dualCurrency && currency !== "USD") {
+    const converted = formatMoney(money, currency, rate);
+    return {
+      primary: formatMoney(money, "USD", 1) ?? "--",
+      secondary: converted ? `≈ ${converted}` : null,
+    };
+  }
+  return {
+    primary: formatMoney(money, currency, rate) ?? "--",
+    secondary: null,
+  };
+}
+
 function formatUsdAmount(absDollars: number): string {
   const digits = absDollars > 0 && absDollars < 1 ? (absDollars < 0.0001 ? 6 : 4) : 2;
   const text = formatScaled(absDollars, digits);
@@ -382,6 +408,40 @@ export function formatTokens(count: number): string {
   if (absolute >= 1_000_000) return `${sign}${(Math.round(absolute / 100_000) / 10).toFixed(1)}M`;
   if (absolute >= 1_000) return `${sign}${(Math.round(absolute / 100) / 10).toFixed(1)}K`;
   return `${sign}${Math.round(absolute)}`;
+}
+
+/**
+ * `[startIso, endIso]` 在 `now` 的已過百分比，夾在 0..100。
+ * 缺時間、無法解析，或結束時間不大於開始時間時回傳 null。
+ */
+export function computeCyclePacingPercent(now: Date, startIso: string | null, endIso: string | null): number | null {
+  if (!startIso || !endIso) return null;
+  const start = Date.parse(startIso);
+  const end = Date.parse(endIso);
+  const at = now.getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(at) || end <= start) return null;
+  const elapsed = ((at - start) / (end - start)) * 100;
+  if (!Number.isFinite(elapsed)) return null;
+  return Math.min(100, Math.max(0, elapsed));
+}
+
+/** 位元組。未滿 1 KB 為整數 B；KB／MB 一位小數；GB 以上兩位小數。 */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes)) return "0 B";
+  const sign = bytes < 0 ? "-" : "";
+  const absolute = Math.abs(bytes);
+  if (absolute < 1024) return `${sign}${Math.round(absolute)} B`;
+  const units = ["KB", "MB", "GB", "TB"] as const;
+  let value = absolute / 1024;
+  let index = 0;
+  while (index < units.length - 1) {
+    const digits = index >= 2 ? 2 : 1;
+    if (Number(value.toFixed(digits)) < 1024) break;
+    value /= 1024;
+    index += 1;
+  }
+  const digits = index >= 2 ? 2 : 1;
+  return `${sign}${value.toFixed(digits)} ${units[index]}`;
 }
 
 export function formatStatusCapsule(snapshot: UsageSnapshot): string {

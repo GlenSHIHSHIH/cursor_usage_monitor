@@ -11,7 +11,16 @@ import type {
   ErrorCode,
   ExchangeRateState,
   ExtensionConfig,
+  FontScale,
+  LayoutPreset,
+  LayoutStructureConfig,
+  LocalSessionsSnapshot,
+  MonthlyHistoryReport,
+  StatsQuery,
+  StatsReport,
+  ThemeAccent,
   UsageSnapshot,
+  VersionUpdateState,
 } from "../../core/types";
 
 export type ExtensionToWebviewMessage =
@@ -26,12 +35,23 @@ export type ExtensionToWebviewMessage =
       readonly code: ErrorCode;
       /** 已遮罩的使用者說明。 */
       readonly message: string;
-    };
+    }
+  | { readonly type: "statsReport"; readonly report: StatsReport }
+  | { readonly type: "statsLoading"; readonly active: boolean }
+  | { readonly type: "monthlyHistory"; readonly history: MonthlyHistoryReport }
+  | { readonly type: "localSessions"; readonly sessions: LocalSessionsSnapshot }
+  | { readonly type: "localSessionsLoading"; readonly active: boolean }
+  | { readonly type: "versionUpdate"; readonly state: VersionUpdateState };
 
 export interface ExtensionConfigUpdate {
   readonly pollIntervalSeconds?: number;
   readonly language?: DisplayLanguage;
   readonly currency?: DisplayCurrency;
+  readonly dualCurrency?: boolean;
+  readonly themeAccent?: ThemeAccent;
+  readonly fontScale?: FontScale;
+  readonly layoutPreset?: LayoutPreset;
+  readonly structure?: Partial<LayoutStructureConfig>;
 }
 
 export type WebviewToExtensionMessage =
@@ -43,7 +63,13 @@ export type WebviewToExtensionMessage =
   | { readonly type: "cancelBrowserLogin" }
   | { readonly type: "signOutBrowserAuth" }
   | { readonly type: "updateExchangeRates" }
-  | { readonly type: "updateConfig"; readonly config: ExtensionConfigUpdate };
+  | { readonly type: "updateConfig"; readonly config: ExtensionConfigUpdate }
+  | { readonly type: "queryStats"; readonly query: StatsQuery }
+  | { readonly type: "queryMonthlyHistory"; readonly year: number }
+  | { readonly type: "scanLocalSessions" }
+  | { readonly type: "deleteLocalSessions"; readonly ids: readonly string[] }
+  | { readonly type: "checkUpdates"; readonly force?: boolean }
+  | { readonly type: "openExternalUrl"; readonly url: string };
 
 export type ExtensionMessagesAreSecretFree = AssertSecretFree<ExtensionToWebviewMessage>;
 export type WebviewCommandsAreSecretFree = AssertSecretFree<WebviewToExtensionMessage>;

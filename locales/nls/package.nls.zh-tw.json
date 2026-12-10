@@ -23,5 +23,9 @@
   "config.currency.description": "金額顯示幣別。費用以 USD 儲存，再依線上匯率或內建匯率換算。",
   "config.showStatusBar.description": "在底部狀態列顯示用量指示器。預設為顯示。",
   "view.container.title": "用量",
-  "view.dashboard.name": "儀表板"
+  "view.dashboard.name": "儀表板",
+  "config.dualCurrency.description": "以美元為主金額；當顯示幣別不是美元時，一併顯示參考幣別。",
+  "config.themeAccent.description": "儀表板強調色。host 會跟隨編輯器主題。",
+  "config.fontScale.description": "儀表板字級。",
+  "config.layoutPreset.description": "儀表板版面預設。custom 會保留各區塊開關。"
 }

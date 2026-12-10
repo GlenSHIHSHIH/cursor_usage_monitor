@@ -5,7 +5,10 @@ import { isDisplayLanguage } from "../../../core/config";
 import { fallbackExchangeRateState, resolveEffectiveRate, type EffectiveRateMode } from "../../../core/exchange-rate";
 import {
   callCacheHitRate,
+  computeCyclePacingPercent,
   estimateCacheHitPercent,
+  formatBytes,
+  formatDualMoney,
   formatGrokPercent,
   formatGrokReset,
   formatMoney,
@@ -25,17 +28,32 @@ import {
   DEFAULT_EXTENSION_CONFIG,
   DISPLAY_CURRENCIES,
   ErrorCode,
+  FONT_SCALES,
+  LAYOUT_PRESETS,
+  STATS_RANGE_PRESETS,
   UsageSourceId,
   type AggregatedTokenUsage,
   type DisplayCurrency,
   type ExchangeRateState,
   type ExtensionConfig,
+  type FontScale,
+  type LayoutPreset,
+  type LayoutStructureConfig,
+  type LocalSessionsSnapshot,
   type ModelTokenUsage,
   type Money,
+  type MonthlyHistoryReport,
+  type MonthlyUsageBar,
   type OnDemandSnapshot,
   type PoolSnapshot,
+  type StatsRankingItem,
+  type StatsRangePreset,
+  type StatsReport,
+  type ThemeAccent,
   type UsageCallEvent,
   type UsageSnapshot,
+  type UsageTrendPoint,
+  type VersionUpdateState,
 } from "../../../core/types";
 import type { ExtensionToWebviewMessage } from "../protocol";
 import { LANGUAGE_OPTIONS, messages, sourceLabel, type Copy } from "../../../locales";
@@ -43,6 +61,46 @@ import type { VsCodeApi } from "./vscode";
 
 type DashboardTab = "live" | "stats" | "calls" | "controls";
 type CallMode = "steps" | "summary";
+type ControlSection = "general" | "structure" | "sessions" | "other";
+type RankDimension = "model" | "session" | "project";
+type RankMetric = "token" | "cost" | "calls";
+type SessionSort = "recent" | "size";
+type DualFormat = (money: Money | null) => { primary: string; secondary: string | null } | null;
+
+const ACCENT_SWATCHES = [
+  { id: "blue", color: "#3b82f6", ink: "#ffffff", label: "accentBlue" },
+  { id: "emerald", color: "#10b981", ink: "#ffffff", label: "accentEmerald" },
+  { id: "amber", color: "#f59e0b", ink: "#1c1404", label: "accentAmber" },
+  { id: "purple", color: "#8b5cf6", ink: "#ffffff", label: "accentPurple" },
+  { id: "cyan", color: "#06b6d4", ink: "#06262c", label: "accentCyan" },
+  { id: "rose", color: "#f43f5e", ink: "#ffffff", label: "accentRose" },
+] as const satisfies readonly { id: ThemeAccent; color: string; ink: string; label: keyof Copy }[];
+
+const FONT_LABELS: Record<FontScale, keyof Copy> = { sm: "fontSm", md: "fontMd", lg: "fontLg", xl: "fontXl" };
+const LAYOUT_LABELS: Record<LayoutPreset, keyof Copy> = {
+  compact: "presetCompact",
+  standard: "presetStandard",
+  full: "presetFull",
+  custom: "presetCustom",
+};
+const RANGE_LABELS: Record<StatsRangePreset, keyof Copy> = {
+  cycle: "rangeCycle",
+  today: "rangeToday",
+  "1d": "range1d",
+  "7d": "range7d",
+  "14d": "range14d",
+  "30d": "range30d",
+  custom: "rangeCustom",
+};
+const STRUCTURE_FIELDS = [
+  ["showPacingMarker", "showPacingMarker"],
+  ["showRecentCallSummary", "showRecentCallSummary"],
+  ["showTrendChart", "showTrendChart"],
+  ["showMonthlyChart", "showMonthlyChart"],
+  ["showOnDemand", "showOnDemand"],
+  ["showCreditGrants", "showCreditGrants"],
+  ["showRankings", "showRankings"],
+] as const satisfies readonly (readonly [keyof LayoutStructureConfig, keyof Copy])[];
 
 const ALL_FILTER = "all";
 const NO_CONVERSATION = "__none__";
@@ -64,6 +122,12 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
   const [updatingRates, setUpdatingRates] = useState(false);
   const updatingRatesRef = useRef(false);
   const [tab, setTab] = useState<DashboardTab>("live");
+  const [statsReport, setStatsReport] = useState<StatsReport | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [monthlyHistory, setMonthlyHistory] = useState<MonthlyHistoryReport | null>(null);
+  const [localSessions, setLocalSessions] = useState<LocalSessionsSnapshot | null>(null);
+  const [localSessionsLoading, setLocalSessionsLoading] = useState(false);
+  const [versionUpdate, setVersionUpdate] = useState<VersionUpdateState | null>(null);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<ExtensionToWebviewMessage>) => {
@@ -99,6 +163,18 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
         setErrorCode(message.code);
         updatingRatesRef.current = false;
         setUpdatingRates(false);
+      } else if (message.type === "statsReport") {
+        setStatsReport(message.report);
+      } else if (message.type === "statsLoading") {
+        setStatsLoading(message.active);
+      } else if (message.type === "monthlyHistory") {
+        setMonthlyHistory(message.history);
+      } else if (message.type === "localSessions") {
+        setLocalSessions(message.sessions);
+      } else if (message.type === "localSessionsLoading") {
+        setLocalSessionsLoading(message.active);
+      } else if (message.type === "versionUpdate") {
+        setVersionUpdate(message.state);
       }
     };
     window.addEventListener("message", onMessage);
@@ -110,13 +186,14 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
   const text = messages(language);
   const resolvedRate = resolveEffectiveRate(config.currency, exchangeRates);
   const formatAmount: FormatAmount = (money) => formatMoney(money, config.currency, resolvedRate.rate);
+  const formatDual: DualFormat = (money) => formatDualMoney(money, config.currency, resolvedRate.rate, config.dualCurrency);
   const now = new Date();
   const signedIn = isSignedIn(diagnosis);
   const needsAuth = diagnosis !== null && !signedIn;
   const showSignedOut = diagnosis?.source === "none" || errorCode === ErrorCode.AuthRequired;
 
   return (
-    <main class="app">
+    <main class="app" data-accent={config.themeAccent} data-font-scale={config.fontScale}>
       <header class="topbar">
         <div class="identity min-w-0">
           <span class="capsule">{snapshot ? formatPlanBadge(snapshot, language, { currency: config.currency, rate: resolvedRate.rate }) : text.unavailable}</span>
@@ -126,6 +203,22 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
             text={text}
             onSync={() => vscode.postMessage({ type: "syncIdeAuth" })}
           />
+          {signedIn ? (
+            <span class="capsule monitor-pill">
+              <span class="status-dot ok" />
+              {text.monitoring}
+            </span>
+          ) : null}
+          {versionUpdate?.updateAvailable && versionUpdate.latestVersion ? (
+            <button
+              class="capsule update-capsule"
+              type="button"
+              aria-label={`${text.openRelease} v${versionUpdate.latestVersion}`}
+              onClick={() => vscode.postMessage({ type: "openExternalUrl", url: versionUpdate.releaseUrl })}
+            >
+              ↓ v{versionUpdate.latestVersion}
+            </button>
+          ) : null}
           {snapshot?.stale ? <span class="capsule stale-pill">{text.stale}</span> : null}
           {snapshot ? <span class="hint">{text.synced} {formatTimestamp(snapshot.fetchedAt, language)}</span> : null}
         </div>
@@ -164,6 +257,11 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
           text={text}
           now={now}
           formatAmount={formatAmount}
+          formatDual={formatDual}
+          showRecent={config.structure.showRecentCallSummary}
+          showPacing={config.structure.showPacingMarker}
+          showOnDemand={config.structure.showOnDemand}
+          showCredits={config.structure.showCreditGrants}
           signedOut={showSignedOut ? (
             <SignedOutCard
               vscode={vscode}
@@ -175,7 +273,19 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
           ) : null}
         />
       ) : null}
-      {tab === "stats" ? <StatsTab snapshot={snapshot} text={text} formatAmount={formatAmount} /> : null}
+      {tab === "stats" ? (
+        <StatsTab
+          vscode={vscode}
+          snapshot={snapshot}
+          config={config}
+          text={text}
+          language={language}
+          formatDual={formatDual}
+          statsReport={statsReport}
+          statsLoading={statsLoading}
+          monthlyHistory={monthlyHistory}
+        />
+      ) : null}
       {tab === "calls" ? <CallsTab snapshot={snapshot} text={text} formatAmount={formatAmount} /> : null}
       {tab === "controls" ? (
         <ControlsTab
@@ -193,6 +303,9 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
           rateMode={resolvedRate.mode}
           updatingRates={updatingRates}
           browserLoginActive={browserLoginActive}
+          localSessions={localSessions}
+          localSessionsLoading={localSessionsLoading}
+          versionUpdate={versionUpdate}
           onUpdatingRates={(active) => {
             updatingRatesRef.current = active;
             setUpdatingRates(active);
@@ -209,6 +322,11 @@ function LiveTab({
   text,
   now,
   formatAmount,
+  formatDual,
+  showRecent,
+  showPacing,
+  showOnDemand,
+  showCredits,
   signedOut,
 }: {
   snapshot: UsageSnapshot | null;
@@ -216,10 +334,16 @@ function LiveTab({
   text: Copy;
   now: Date;
   formatAmount: FormatAmount;
+  formatDual: DualFormat;
+  showRecent: boolean;
+  showPacing: boolean;
+  showOnDemand: boolean;
+  showCredits: boolean;
   signedOut: ComponentChildren;
 }) {
   const spend = snapshot ? selectPeriodSpend(snapshot) : { cents: null, source: "none" as const };
-  const spendText = spend.cents == null ? "--" : formatAmount({ cents: spend.cents, currency: "USD" }) ?? "--";
+  const spendDual = formatDual(spend.cents == null ? null : { cents: spend.cents, currency: "USD" });
+  const spendText = spendDual?.primary ?? "--";
   const includedText = formatAmount(snapshot?.pools.overall.includedSpend ?? null);
   const bonusText = formatAmount(snapshot?.pools.overall.bonusSpend ?? null);
   const spendHint = spend.source === "totalSpend" && includedText && bonusText
@@ -235,7 +359,18 @@ function LiveTab({
   const grokValue = snapshot?.grokWeekly && grokPercent != null ? formatGrokPercent(grokPercent) : "--";
   const start = formatShortDate(snapshot?.cycle.periodStart ?? null, language);
   const end = formatShortDate(snapshot?.cycle.periodEnd ?? snapshot?.cycle.resetAt ?? null, language);
-  const grants = snapshot?.creditGrants ?? null;
+  const grants = showCredits ? snapshot?.creditGrants ?? null : null;
+  const latestCall = snapshot?.callEvents?.events[0] ?? null;
+  const latestCost = latestCall ? formatDual(latestCall.cost) : null;
+  const cyclePace = showPacing
+    ? computeCyclePacingPercent(now, snapshot?.cycle.periodStart ?? null, snapshot?.cycle.periodEnd ?? snapshot?.cycle.resetAt ?? null)
+    : null;
+  const grokPace = showPacing
+    ? computeCyclePacingPercent(now, snapshot?.grokWeekly?.periodStart ?? null, snapshot?.grokWeekly?.resetsAt ?? null)
+    : null;
+  const pacingLabel = cyclePace == null ? null : text.pacingElapsed.replace("{percent}", formatPercent(cyclePace));
+  const grokPacingLabel = grokPace == null ? null : text.pacingElapsed.replace("{percent}", formatPercent(grokPace));
+  const windowHit = snapshot?.callEvents ? windowCacheHit(snapshot.callEvents.events) : null;
 
   return (
     <div class="stack" role="tabpanel">
@@ -256,8 +391,19 @@ function LiveTab({
           tone={percentTone(snapshot?.pools.otherModels.percentUsed ?? null)}
         />
         <MetricCard label={text.grok} value={grokValue} hint={text.weekly} tone={percentTone(snapshot?.grokWeekly ? grokPercent : null)} />
-        <MetricCard label={text.periodSpend} value={spendText} hint={spendHint} tone="muted" />
+        <MetricCard label={text.periodSpend} value={spendText} hint={spendHint} tone="muted" secondary={spendDual?.secondary} />
       </section>
+      {showRecent && latestCall ? (
+        <section class="card">
+          <h2>{text.recentCallTitle}</h2>
+          <div class="recent-grid">
+            <KpiTile label={text.lastCallCost} value={latestCost?.primary ?? "--"} hint={latestCost?.secondary} />
+            <KpiTile label={text.lastCallModel} value={latestCall.model} />
+            <KpiTile label={text.windowCalls} value={String(snapshot?.callEvents?.totalCount ?? 0)} />
+            <KpiTile label={text.windowCacheHit} value={windowHit == null ? "--" : formatPercent(windowHit)} />
+          </div>
+        </section>
+      ) : null}
       <section class="card">
         <div class="section-head">
           <h2>{text.quota}</h2>
@@ -268,12 +414,16 @@ function LiveTab({
           amount={poolAmount(snapshot?.pools.cursorModels ?? null, formatAmount)}
           meta={usageMeta(now, snapshot?.cycle.resetAt ?? null, snapshot?.pools.cursorModels.percentUsed ?? null, language, text)}
           percent={snapshot?.pools.cursorModels.percentUsed ?? null}
+          pacing={cyclePace}
+          pacingLabel={pacingLabel}
         />
         <QuotaRow
           name={text.otherModels}
           amount={poolAmount(snapshot?.pools.otherModels ?? null, formatAmount)}
           meta={usageMeta(now, snapshot?.cycle.resetAt ?? null, snapshot?.pools.otherModels.percentUsed ?? null, language, text)}
           percent={snapshot?.pools.otherModels.percentUsed ?? null}
+          pacing={cyclePace}
+          pacingLabel={pacingLabel}
         />
         <QuotaRow
           name={text.grokWeekly}
@@ -282,13 +432,19 @@ function LiveTab({
             ? grokUsageMeta(now, snapshot.grokWeekly.resetsAt, snapshot.grokWeekly.percentUsed, language, text)
             : `${text.noQuota} · ${text.usedMeta.replace("{percent}", "--")}`}
           percent={snapshot?.grokWeekly?.percentUsed ?? null}
+          pacing={grokPace}
+          pacingLabel={grokPacingLabel}
         />
+        {showOnDemand ? (
         <QuotaRow
           name={text.onDemand}
           amount={onDemandAmount(snapshot?.onDemand ?? null, text, formatAmount)}
           meta={usageMeta(now, snapshot?.cycle.resetAt ?? null, onDemandPercent(snapshot?.onDemand ?? null), language, text)}
           percent={onDemandPercent(snapshot?.onDemand ?? null)}
+          pacing={cyclePace}
+          pacingLabel={pacingLabel}
         />
+        ) : null}
       </section>
       {grants && grants.length > 0 ? (
         <section class="card">
@@ -312,28 +468,614 @@ function LiveTab({
   );
 }
 
-function StatsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | null; text: Copy; formatAmount: FormatAmount }) {
-  const usage = snapshot?.modelUsage ?? null;
-  const hit = usage
-    ? estimateCacheHitPercent(usage.totalInputTokens, usage.totalCacheReadTokens, usage.totalCacheWriteTokens)
-    : null;
+function StatsTab({
+  vscode,
+  snapshot,
+  config,
+  text,
+  language,
+  formatDual,
+  statsReport,
+  statsLoading,
+  monthlyHistory,
+}: {
+  vscode: VsCodeApi;
+  snapshot: UsageSnapshot | null;
+  config: ExtensionConfig;
+  text: Copy;
+  language: ResolvedLanguage;
+  formatDual: DualFormat;
+  statsReport: StatsReport | null;
+  statsLoading: boolean;
+  monthlyHistory: MonthlyHistoryReport | null;
+}) {
+  const [range, setRange] = useState<StatsRangePreset>("cycle");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [dimension, setDimension] = useState<RankDimension>("model");
+  const [rankMetric, setRankMetric] = useState<RankMetric>("token");
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
+  const usage = statsReport?.usage ?? snapshot?.modelUsage ?? null;
+
+  useEffect(() => {
+    if (statsReport != null) return;
+    vscode.postMessage({ type: "queryStats", query: { range: "cycle" } });
+  }, [statsReport, vscode]);
+
+  useEffect(() => {
+    if (!config.structure.showMonthlyChart || monthlyHistory != null) return;
+    vscode.postMessage({ type: "queryMonthlyHistory", year: new Date().getFullYear() });
+  }, [config.structure.showMonthlyChart, monthlyHistory, vscode]);
+
+  const customStartMs = customStart ? new Date(`${customStart}T00:00:00`).getTime() : Number.NaN;
+  const customEndMs = customEnd ? new Date(`${customEnd}T23:59:59.999`).getTime() : Number.NaN;
+  const customValid = Number.isFinite(customStartMs) && Number.isFinite(customEndMs) && customStartMs < customEndMs;
+
+  function selectRange(next: StatsRangePreset) {
+    setRange(next);
+    if (next === "custom") return;
+    vscode.postMessage({ type: "queryStats", query: { range: next } });
+  }
+
+  function changeYear(next: number) {
+    const latest = new Date().getFullYear() + 1;
+    if (next < 2020 || next > latest) return;
+    setYear(next);
+    setSelectedMonth(null);
+    vscode.postMessage({ type: "queryMonthlyHistory", year: next });
+  }
+
   return (
-    <div class="stack" role="tabpanel">
+    <div class={`stack${statsLoading ? " is-loading" : ""}`} role="tabpanel" aria-busy={statsLoading}>
+      <section class="card">
+        <div class="tabs range-bar" role="tablist" aria-label={text.statsRanges}>
+          {STATS_RANGE_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              class="tab"
+              type="button"
+              role="tab"
+              aria-selected={range === preset}
+              onClick={() => selectRange(preset)}
+            >
+              {text[RANGE_LABELS[preset]]}
+            </button>
+          ))}
+        </div>
+        {range === "custom" ? (
+          <form
+            class="custom-range"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!customValid) return;
+              vscode.postMessage({
+                type: "queryStats",
+                query: { range: "custom", customStartMs, customEndMs },
+              });
+            }}
+          >
+            <label>{text.rangeStart}
+              <input type="date" value={customStart} aria-label={text.rangeStart} onInput={(event) => setCustomStart((event.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <label>{text.rangeEnd}
+              <input type="date" value={customEnd} aria-label={text.rangeEnd} onInput={(event) => setCustomEnd((event.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <button class="primary" type="submit" disabled={!customValid}>{text.rangeApply}</button>
+          </form>
+        ) : null}
+        {statsLoading ? <p class="loading-note">{text.statsLoading}</p> : null}
+      </section>
       {usage == null ? <section class="card"><h2>{text.modelUsage}</h2><p class="empty">{text.modelUsageEmpty}</p></section> : (
-        <>
-          <section class="stat-grid">
-            <StatTile label={text.totalTokens} value={formatTokens(usage.totalTokens)} />
-            <StatTile label={text.inputTokens} value={formatTokens(usage.totalInputTokens)} />
-            <StatTile label={text.outputTokens} value={formatTokens(usage.totalOutputTokens)} />
-            <StatTile label={text.cacheRead} value={formatTokens(usage.totalCacheReadTokens)} />
-            <StatTile label={text.cacheWrite} value={formatTokens(usage.totalCacheWriteTokens)} />
-            <StatTile label={text.cacheHit} value={hit == null ? "--" : formatPercent(hit)} />
-            <StatTile label={text.totalCost} value={formatAmount(usage.totalCost) ?? "--"} />
-          </section>
-          <ModelShareCard usage={usage} text={text} detailed={false} limit={6} title={text.topModels} formatAmount={formatAmount} />
-        </>
+        <TokenSummary usage={usage} text={text} formatDual={formatDual} callCount={statsReport?.totalCalls ?? null} />
       )}
+      {config.structure.showTrendChart ? (
+        <section class="card">
+          <div class="trend-head">
+            <h2>{text.trendTitle}</h2>
+            {statsReport?.peakPoint ? (
+              <span class="capsule peak-pill">
+                {fillTemplate(text.peakPill, {
+                  label: statsReport.peakPoint.label,
+                  tokens: formatTokens(statsReport.peakPoint.totalTokens),
+                })}
+              </span>
+            ) : null}
+          </div>
+          <TrendChart points={statsReport?.trend ?? []} text={text} language={language} formatDual={formatDual} />
+        </section>
+      ) : null}
+      {config.structure.showRankings ? (
+        <RankingsCard
+          report={statsReport}
+          text={text}
+          formatDual={formatDual}
+          dimension={dimension}
+          metric={rankMetric}
+          onDimension={setDimension}
+          onMetric={setRankMetric}
+        />
+      ) : null}
+      {config.structure.showMonthlyChart ? (
+        <MonthlyCard
+          history={monthlyHistory?.year === year ? monthlyHistory : null}
+          pending={monthlyHistory?.year !== year}
+          year={year}
+          selectedMonth={selectedMonth}
+          text={text}
+          formatDual={formatDual}
+          onYear={changeYear}
+          onSelectMonth={setSelectedMonth}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function TokenSummary({
+  usage,
+  text,
+  formatDual,
+  callCount,
+}: {
+  usage: AggregatedTokenUsage;
+  text: Copy;
+  formatDual: DualFormat;
+  callCount: number | null;
+}) {
+  const input = usage.totalInputTokens;
+  const cache = usage.totalCacheReadTokens;
+  const output = usage.totalOutputTokens;
+  const mixTotal = input + cache + output;
+  const share = (value: number) => (mixTotal > 0 ? (value / mixTotal) * 100 : 0);
+  const hit = estimateCacheHitPercent(input, cache, usage.totalCacheWriteTokens);
+  const cost = formatDual(usage.totalCost);
+  const parts = [
+    { key: "input", label: text.newInput, color: "#f97316", count: input, percent: share(input) },
+    { key: "cache", label: text.cacheRead, color: "#10b981", count: cache, percent: share(cache) },
+    { key: "output", label: text.outputTokens, color: "#38bdf8", count: output, percent: share(output) },
+  ];
+  return (
+    <section class="card">
+      <div class="summary-grid">
+        <KpiTile
+          label={text.totalTokens}
+          value={formatTokens(usage.totalTokens)}
+          hint={callCount == null ? null : fillTemplate(text.statsCalls, { count: String(callCount) })}
+        />
+        <KpiTile label={text.estimatedCost} value={cost?.primary ?? "--"} hint={cost?.secondary} />
+        <KpiTile
+          label={text.cacheHit}
+          value={hit == null ? "--" : formatPercent(hit)}
+          hint={fillTemplate(text.cachedTokens, { tokens: formatTokens(cache) })}
+        />
+      </div>
+      <div class="mix-legend">
+        {parts.map((part) => (
+          <div class="mix-item" key={part.key}>
+            <span class="mix-label"><i class="dot" style={{ background: part.color }} />{part.label}</span>
+            <strong title={String(part.count)}>{formatTokens(part.count)}</strong>
+            <span class="hint">{formatPercent(part.percent)}</span>
+          </div>
+        ))}
+      </div>
+      <div class="mix-bar" role="img" aria-label={text.tokenMix}>
+        {parts.map((part) => (
+          <span key={part.key} style={{ width: `${part.percent}%`, background: part.color }} />
+        ))}
+      </div>
+      {usage.totalCacheWriteTokens > 0 ? <p class="hint">{text.cacheWrite} {formatTokens(usage.totalCacheWriteTokens)}</p> : null}
+    </section>
+  );
+}
+
+function buildSmoothTrendPaths(
+  coords: readonly { x: number; y: number }[],
+  baseline: number,
+): { line: string; area: string } {
+  if (coords.length < 2) return { line: "", area: "" };
+  const xs = coords.map((coord) => coord.x);
+  const ys = coords.map((coord) => coord.y);
+  const slopes = monotoneTangents(xs, ys);
+  let line = `M ${xs[0]!.toFixed(2)} ${ys[0]!.toFixed(2)}`;
+  for (let index = 0; index < xs.length - 1; index += 1) {
+    const x0 = xs[index]!;
+    const y0 = ys[index]!;
+    const x1 = xs[index + 1]!;
+    const y1 = ys[index + 1]!;
+    const dx = x1 - x0;
+    if (dx === 0) {
+      line += ` L ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+      continue;
+    }
+    const c1y = clampTrendY(y0 + (slopes[index] ?? 0) * dx / 3, y0, y1, baseline);
+    const c2y = clampTrendY(y1 - (slopes[index + 1] ?? 0) * dx / 3, y0, y1, baseline);
+    line += ` C ${(x0 + dx / 3).toFixed(2)} ${c1y.toFixed(2)} ${(x1 - dx / 3).toFixed(2)} ${c2y.toFixed(2)} ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  }
+  const lastX = xs[xs.length - 1]!;
+  const firstX = xs[0]!;
+  const area = `${line} L ${lastX.toFixed(2)} ${baseline.toFixed(2)} L ${firstX.toFixed(2)} ${baseline.toFixed(2)} Z`;
+  return { line, area };
+}
+
+function monotoneTangents(xs: readonly number[], ys: readonly number[]): number[] {
+  const count = xs.length;
+  const delta: number[] = [];
+  for (let index = 0; index < count - 1; index += 1) {
+    const dx = xs[index + 1]! - xs[index]!;
+    delta.push(dx === 0 ? 0 : (ys[index + 1]! - ys[index]!) / dx);
+  }
+  const slopes = new Array<number>(count).fill(0);
+  slopes[0] = delta[0] ?? 0;
+  slopes[count - 1] = delta[count - 2] ?? 0;
+  for (let index = 1; index < count - 1; index += 1) {
+    const previous = delta[index - 1] ?? 0;
+    const next = delta[index] ?? 0;
+    slopes[index] = previous === 0 || next === 0 || previous > 0 !== next > 0 ? 0 : (previous + next) / 2;
+  }
+  for (let index = 0; index < count - 1; index += 1) {
+    const slope = delta[index] ?? 0;
+    if (slope === 0) {
+      slopes[index] = 0;
+      slopes[index + 1] = 0;
+      continue;
+    }
+    const alpha = (slopes[index] ?? 0) / slope;
+    const beta = (slopes[index + 1] ?? 0) / slope;
+    const magnitude = alpha * alpha + beta * beta;
+    if (magnitude > 9) {
+      const scale = 3 / Math.sqrt(magnitude);
+      slopes[index] = scale * alpha * slope;
+      slopes[index + 1] = scale * beta * slope;
+    }
+  }
+  return slopes;
+}
+
+function clampTrendY(value: number, y0: number, y1: number, baseline: number): number {
+  const peak = Math.min(y0, y1);
+  const floor = Math.min(baseline, Math.max(y0, y1));
+  return Math.min(floor, Math.max(peak, value));
+}
+
+function trendLabelIndices(count: number): number[] {
+  if (count <= 0) return [];
+  const slots = Math.min(count, 6);
+  if (slots === 1) return [0];
+  const indices: number[] = [];
+  for (let slot = 0; slot < slots; slot += 1) {
+    const index = Math.round((slot * (count - 1)) / (slots - 1));
+    if (indices[indices.length - 1] !== index) indices.push(index);
+  }
+  return indices;
+}
+
+function TrendChart({
+  points,
+  text,
+  language,
+  formatDual,
+}: {
+  points: readonly UsageTrendPoint[];
+  text: Copy;
+  language: ResolvedLanguage;
+  formatDual: DualFormat;
+}) {
+  const [hover, setHover] = useState<number | null>(null);
+  if (points.length === 0) return <p class="empty">{text.trendEmpty}</p>;
+  const width = 640;
+  const height = 192;
+  const pad = { l: 48, r: 12, t: 16, b: 24 };
+  const max = Math.max(1, ...points.map((point) => point.totalTokens));
+  const innerW = width - pad.l - pad.r;
+  const innerH = height - pad.t - pad.b;
+  const coords = points.map((point, index) => {
+    const x = pad.l + (points.length === 1 ? innerW / 2 : (index / (points.length - 1)) * innerW);
+    const y = pad.t + (1 - point.totalTokens / max) * innerH;
+    return { x, y, point };
+  });
+  const baseline = height - pad.b;
+  const paths = buildSmoothTrendPaths(coords, baseline);
+  const marker = points.length === 1 ? coords[0] : hover != null ? coords[hover] : undefined;
+  const active = hover != null ? coords[hover] : undefined;
+  const activeCost = active ? formatDual(active.point.cost) : null;
+  const yTicks = [1, 2 / 3, 1 / 3, 0].map((ratio) => ({
+    ratio,
+    y: pad.t + (1 - ratio) * innerH,
+    label: formatTokens(max * ratio),
+  }));
+  const xTicks = trendLabelIndices(points.length);
+  return (
+    <>
+      <svg
+        class="trend-chart"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={text.trendTitle}
+        tabIndex={0}
+        onFocus={() => setHover((current) => current ?? 0)}
+        onBlur={() => setHover(null)}
+        onMouseLeave={() => setHover(null)}
+        onMouseMove={(event) => {
+          const rect = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
+          if (rect.width <= 0 || innerW <= 0) return;
+          const ratio = ((event.clientX - rect.left) / rect.width * width - pad.l) / innerW;
+          if (!Number.isFinite(ratio)) return;
+          const index = Math.round(ratio * (points.length - 1));
+          setHover(Math.max(0, Math.min(points.length - 1, index)));
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const delta = event.key === "ArrowRight" ? 1 : -1;
+          setHover((current) => Math.max(0, Math.min(points.length - 1, (current ?? 0) + delta)));
+        }}
+      >
+        <defs>
+          <linearGradient id="usageTrendFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" style={{ stopColor: "var(--chart-stroke)", stopOpacity: "0.36" }} />
+            <stop offset="60%" style={{ stopColor: "var(--chart-stroke)", stopOpacity: "0.12" }} />
+            <stop offset="100%" style={{ stopColor: "var(--chart-stroke)", stopOpacity: "0" }} />
+          </linearGradient>
+        </defs>
+        {yTicks.map((tick) => (
+          <g key={tick.ratio}>
+            <line
+              x1={pad.l}
+              x2={width - pad.r}
+              y1={tick.y}
+              y2={tick.y}
+              style={{ stroke: "var(--bento-border)", strokeOpacity: "0.4", strokeDasharray: "3 4" }}
+            />
+            <text
+              x={pad.l - 8}
+              y={tick.y}
+              style={{ fill: "var(--bento-muted)", fontSize: "11px", textAnchor: "end", dominantBaseline: "middle" }}
+            >
+              {tick.label}
+            </text>
+          </g>
+        ))}
+        {paths.area ? <path d={paths.area} fill="url(#usageTrendFill)" /> : null}
+        {paths.line ? (
+          <path
+            d={paths.line}
+            style={{ fill: "none", stroke: "var(--chart-stroke)", strokeWidth: "2.2", strokeLinejoin: "round", strokeLinecap: "round" }}
+          />
+        ) : null}
+        {xTicks.map((index, slot) => {
+          const item = coords[index];
+          if (!item) return null;
+          const anchor = xTicks.length === 1 ? "middle" : slot === 0 ? "start" : slot === xTicks.length - 1 ? "end" : "middle";
+          return (
+            <text
+              key={item.point.bucketStart}
+              x={item.x}
+              y={height - 6}
+              style={{ fill: "var(--bento-muted)", fontSize: "11px", textAnchor: anchor }}
+            >
+              {item.point.label}
+            </text>
+          );
+        })}
+        {marker ? (
+          <g>
+            <line
+              x1={marker.x}
+              x2={marker.x}
+              y1={pad.t}
+              y2={baseline}
+              style={{ stroke: "var(--chart-stroke)", strokeOpacity: "0.45", strokeDasharray: "3 4" }}
+            />
+            <circle cx={marker.x} cy={marker.y} r={7} fill="var(--chart-stroke)" style={{ fillOpacity: "0.22" }} />
+            <circle
+              cx={marker.x}
+              cy={marker.y}
+              r={4}
+              style={{ fill: "var(--chart-stroke)", stroke: "var(--bento-card, #fff)", strokeWidth: "2" }}
+            />
+          </g>
+        ) : null}
+      </svg>
+      {active ? (
+        <div class="trend-detail" aria-live="polite">
+          <strong>{formatTimestamp(active.point.bucketStart, language)}</strong>
+          <span>{text.hoverTokens} {formatTokens(active.point.totalTokens)}</span>
+          <span>{text.hoverCost} {activeCost?.primary ?? "--"}{activeCost?.secondary ? ` ${activeCost.secondary}` : ""}</span>
+          <span>{text.hoverCalls} {active.point.calls}</span>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function RankingsCard({
+  report,
+  text,
+  formatDual,
+  dimension,
+  metric,
+  onDimension,
+  onMetric,
+}: {
+  report: StatsReport | null;
+  text: Copy;
+  formatDual: DualFormat;
+  dimension: RankDimension;
+  metric: RankMetric;
+  onDimension(next: RankDimension): void;
+  onMetric(next: RankMetric): void;
+}) {
+  const source = dimension === "model"
+    ? report?.modelRankings ?? []
+    : dimension === "session"
+      ? report?.sessionRankings ?? []
+      : report?.projectRankings ?? [];
+  const ranked = [...source].sort((left, right) => rankValue(right, metric) - rankValue(left, metric));
+  const total = ranked.reduce((sum, item) => sum + Math.max(0, rankValue(item, metric)), 0);
+  const dimensions: readonly { id: RankDimension; label: keyof Copy }[] = [
+    { id: "model", label: "rankModel" },
+    { id: "session", label: "rankSession" },
+    { id: "project", label: "rankProject" },
+  ];
+  const metrics: readonly { id: RankMetric; label: keyof Copy }[] = [
+    { id: "token", label: "sortToken" },
+    { id: "cost", label: "sortCost" },
+    { id: "calls", label: "sortCalls" },
+  ];
+  return (
+    <section class="card">
+      <h2>{text.rankingsTitle}</h2>
+      <div class="section-tools">
+        <div class="segmented" role="group" aria-label={text.rankingsTitle}>
+          {dimensions.map((item) => (
+            <button key={item.id} type="button" aria-pressed={dimension === item.id} onClick={() => onDimension(item.id)}>{text[item.label]}</button>
+          ))}
+        </div>
+        <div class="segmented" role="group" aria-label={text.sortToken}>
+          {metrics.map((item) => (
+            <button key={item.id} type="button" aria-pressed={metric === item.id} onClick={() => onMetric(item.id)}>{text[item.label]}</button>
+          ))}
+        </div>
+      </div>
+      {ranked.length === 0 ? <p class="empty">{text.rankEmpty}</p> : (
+        <div class="rank-list">
+          {ranked.map((item, index) => {
+            const value = Math.max(0, rankValue(item, metric));
+            const share = total > 0 ? (value / total) * 100 : 0;
+            return (
+              <div class="rank-row" key={`${dimension}-${item.key}`}>
+                <div class="rank-top">
+                  <span class="rank-label" title={item.sublabel ?? item.label}>{index + 1}. {item.label}</span>
+                  <span>{formatPercent(share)}</span>
+                </div>
+                <div class="track" aria-hidden="true">
+                  <div class="fill fill-normal" style={{ width: `${Math.max(0, Math.min(100, share))}%` }} />
+                </div>
+                <div class="rank-meta">
+                  <span title={String(item.totalTokens)}>{formatTokens(item.totalTokens)}</span>
+                  <DualValue money={item.cost} formatDual={formatDual} />
+                  <span>{fillTemplate(text.statsCalls, { count: String(item.calls) })}</span>
+                </div>
+                <div class="rank-break">
+                  {text.breakdownLabel}: {formatTokens(item.inputTokens)} / {formatTokens(item.cacheReadTokens)} / {formatTokens(item.outputTokens)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MonthlyCard({
+  history,
+  pending,
+  year,
+  selectedMonth,
+  text,
+  formatDual,
+  onYear,
+  onSelectMonth,
+}: {
+  history: MonthlyHistoryReport | null;
+  pending: boolean;
+  year: number;
+  selectedMonth: number | null;
+  text: Copy;
+  formatDual: DualFormat;
+  onYear(year: number): void;
+  onSelectMonth(month: number): void;
+}) {
+  const months = monthSeries(history);
+  const useCost = months.some((month) => (month.totalCost?.cents ?? 0) > 0);
+  const magnitude = (month: MonthlyUsageBar) => (useCost ? Math.max(0, month.totalCost?.cents ?? 0) : month.totalTokens);
+  const max = Math.max(1, ...months.map(magnitude));
+  const selected = months.find((month) => month.month === selectedMonth) ?? null;
+  const latestYear = new Date().getFullYear() + 1;
+  const axisLabel = (value: number) => (
+    useCost ? formatDual({ cents: value, currency: "USD" })?.primary ?? "0" : formatTokens(value)
+  );
+  const yTicks = [max, (max * 2) / 3, max / 3, 0];
+  return (
+    <section class="card">
+      <div class="trend-head">
+        <h2>{text.monthlyTitle}</h2>
+        <div class="year-switch">
+          <button type="button" aria-label={text.monthlyPrev} disabled={year <= 2020} onClick={() => onYear(year - 1)}>‹</button>
+          <strong>{year}</strong>
+          <button type="button" aria-label={text.monthlyNext} disabled={year >= latestYear} onClick={() => onYear(year + 1)}>›</button>
+        </div>
+      </div>
+      {pending ? <p class="loading-note">{text.statsLoading}</p> : null}
+      <div class="month-board">
+        <div class="month-y-rail" aria-hidden="true">
+          <span class="month-cost" />
+          <div class="month-y-scale">
+            <span class="month-y-measure">{axisLabel(max)}</span>
+            {yTicks.map((value, index) => (
+              <span key={index} style={{ top: `${(index / 3) * 100}%` }}>{axisLabel(value)}</span>
+            ))}
+          </div>
+          <span class="month-name" />
+          <span class="month-token" />
+        </div>
+        <div class="month-stage">
+          <div class="month-grid-col" aria-hidden="true">
+            <span class="month-cost" />
+            <span class="month-plot month-grid-plot">
+              {yTicks.map((_, index) => <i key={index} style={{ top: `${(index / 3) * 100}%` }} />)}
+            </span>
+            <span class="month-name" />
+            <span class="month-token" />
+          </div>
+          <div class="month-chart">
+            {months.map((month) => {
+              const dual = formatDual(month.totalCost);
+              const height = magnitude(month) <= 0 ? 2 : Math.max(4, (magnitude(month) / max) * 100);
+              return (
+                <button
+                  key={month.month}
+                  class="month-col"
+                  type="button"
+                  aria-pressed={selectedMonth === month.month}
+                  onClick={() => onSelectMonth(month.month)}
+                  onMouseEnter={() => onSelectMonth(month.month)}
+                >
+                  <span class="month-cost" title={dual?.secondary ?? dual?.primary}>{dual?.primary ?? ""}</span>
+                  <span class="month-plot"><span class="month-bar" style={{ height: `${height}%` }} /></span>
+                  <span class="month-name">{month.month}</span>
+                  <span class="month-token" title={String(month.totalTokens)}>{formatTokens(month.totalTokens)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      {selected ? (
+        <div class="month-detail">
+          <strong>{year}-{String(selected.month).padStart(2, "0")}</strong>
+          <span>
+            {formatTokens(selected.totalTokens)}
+            {" · "}
+            <DualValue money={selected.totalCost} formatDual={formatDual} />
+            {selected.calls > 0 ? <>{" · "}{fillTemplate(text.statsCalls, { count: String(selected.calls) })}</> : null}
+          </span>
+          {selected.topModels.length === 0 ? <p class="empty">{text.monthlyEmpty}</p> : (
+            <>
+              <span class="hint">{text.monthlyModels}</span>
+              {selected.topModels.map((model) => (
+                <div class="month-model" key={model.model}>
+                  <span title={model.model}>{model.model}</span>
+                  <span>{formatTokens(model.totalTokens)} · <DualValue money={model.cost} formatDual={formatDual} /></span>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -516,6 +1258,491 @@ function RollupTable({ rows, text, formatAmount }: { rows: readonly CallRollup[]
   );
 }
 
+function KpiTile({ label, value, hint }: { label: string; value: string; hint?: string | null }) {
+  return (
+    <section class="card kpi-tile min-w-0">
+      <h3>{label}</h3>
+      <p class="kpi-value" title={value}>{value}</p>
+      {hint ? <p class="hint">{hint}</p> : null}
+    </section>
+  );
+}
+
+function DualValue({ money, formatDual }: { money: Money | null; formatDual: DualFormat }) {
+  const dual = formatDual(money);
+  if (!dual) return <span>--</span>;
+  return (
+    <span>
+      <span>{dual.primary}</span>
+      {dual.secondary ? <span class="dual-secondary"> {dual.secondary}</span> : null}
+    </span>
+  );
+}
+
+function fillTemplate(template: string, values: Readonly<Record<string, string>>): string {
+  let next = template;
+  for (const [key, value] of Object.entries(values)) next = next.replaceAll(`{${key}}`, value);
+  return next;
+}
+
+function windowCacheHit(events: readonly UsageCallEvent[]): number | null {
+  let input = 0;
+  let read = 0;
+  let write = 0;
+  for (const event of events) {
+    input += event.inputTokens;
+    read += event.cacheReadTokens;
+    write += event.cacheWriteTokens;
+  }
+  return estimateCacheHitPercent(input, read, write);
+}
+
+function rankValue(item: StatsRankingItem, metric: RankMetric): number {
+  if (metric === "cost") return item.cost?.cents ?? -1;
+  if (metric === "calls") return item.calls;
+  return item.totalTokens;
+}
+
+function monthSeries(history: MonthlyHistoryReport | null): MonthlyUsageBar[] {
+  const source = history?.months ?? [];
+  return Array.from({ length: 12 }, (_, index) => {
+    const month = index + 1;
+    return source.find((item) => item.month === month) ?? {
+      month,
+      totalTokens: 0,
+      totalCost: null,
+      calls: 0,
+      topModels: [],
+    };
+  });
+}
+
+function SwitchControl({ pressed, label, hint, onToggle }: { pressed: boolean; label: string; hint?: string; onToggle(): void }) {
+  return (
+    <div class="setting-row">
+      <div class="setting-copy">
+        <strong>{label}</strong>
+        {hint ? <span>{hint}</span> : null}
+      </div>
+      <button class="switch" type="button" role="switch" aria-checked={pressed} aria-label={label} onClick={onToggle}>
+        <span class="switch-knob" />
+      </button>
+    </div>
+  );
+}
+
+function CheckMark() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 12.5 10 17.5 19 7" fill="none" stroke="currentColor" style={{ strokeWidth: "3", strokeLinecap: "round", strokeLinejoin: "round" }} />
+    </svg>
+  );
+}
+
+function CurrencySelect({ vscode, currency, text }: { vscode: VsCodeApi; currency: DisplayCurrency; text: Copy }) {
+  return (
+    <label class="field">{text.displayCurrency}
+      <select
+        value={currency}
+        aria-label={text.displayCurrency}
+        onChange={(event) => {
+          const value = (event.currentTarget as HTMLSelectElement).value;
+          if (isDisplayCurrencyValue(value)) vscode.postMessage({ type: "updateConfig", config: { currency: value } });
+        }}
+      >
+        {DISPLAY_CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function LanguageSelect({ vscode, language, text }: { vscode: VsCodeApi; language: ExtensionConfig["language"]; text: Copy }) {
+  return (
+    <label class="field">{text.language}
+      <select
+        value={language}
+        aria-label={text.language}
+        onChange={(event) => {
+          const value = (event.currentTarget as HTMLSelectElement).value;
+          if (isDisplayLanguage(value)) vscode.postMessage({ type: "updateConfig", config: { language: value } });
+        }}
+      >
+        <option value="auto">{text.auto}</option>
+        {LANGUAGE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function versionStatusText(state: VersionUpdateState | null, text: Copy): string {
+  if (!state || state.status === "idle") return text.versionIdle;
+  if (state.status === "checking") return text.versionChecking;
+  if (state.status === "error") return text.versionError;
+  if (state.updateAvailable) {
+    return state.latestVersion ? `${text.versionAvailable} · v${state.latestVersion}` : text.versionAvailable;
+  }
+  if (state.status === "up_to_date") {
+    return state.latestVersion ? `${text.versionUpToDate} · v${state.latestVersion}` : text.versionUpToDate;
+  }
+  return state.latestVersion ? `v${state.latestVersion}` : text.versionIdle;
+}
+
+function GeneralPanel({
+  vscode,
+  config,
+  text,
+  versionUpdate,
+}: {
+  vscode: VsCodeApi;
+  config: ExtensionConfig;
+  text: Copy;
+  versionUpdate: VersionUpdateState | null;
+}) {
+  const dualRef = useRef(config.dualCurrency);
+  const pendingDual = useRef<boolean | null>(null);
+  const [dualCurrency, setDualCurrency] = useState(config.dualCurrency);
+  useEffect(() => {
+    if (pendingDual.current == null || config.dualCurrency === pendingDual.current) {
+      pendingDual.current = null;
+      dualRef.current = config.dualCurrency;
+      setDualCurrency(config.dualCurrency);
+      return;
+    }
+    dualRef.current = pendingDual.current;
+    setDualCurrency(pendingDual.current);
+  }, [config.dualCurrency]);
+  return (
+    <>
+      <section class="card">
+        <h2>{text.appearanceCard}</h2>
+        <div class="settings-grid">
+          <LanguageSelect vscode={vscode} language={config.language} text={text} />
+          <CurrencySelect vscode={vscode} currency={config.currency} text={text} />
+        </div>
+        <div class="field-block">
+          <SwitchControl
+            pressed={dualCurrency}
+            label={text.dualCurrency}
+            hint={text.dualCurrencyHint}
+            onToggle={() => {
+              const next = !dualRef.current;
+              dualRef.current = next;
+              pendingDual.current = next;
+              setDualCurrency(next);
+              vscode.postMessage({ type: "updateConfig", config: { dualCurrency: next } });
+            }}
+          />
+        </div>
+        <div class="field-block">
+          <span>{text.themeAccent}</span>
+          <div class="swatch-row">
+            <button type="button" aria-pressed={config.themeAccent === "host"} onClick={() => vscode.postMessage({ type: "updateConfig", config: { themeAccent: "host" } })}>
+              {text.accentHost}
+            </button>
+            {ACCENT_SWATCHES.map((swatch) => (
+              <button
+                key={swatch.id}
+                class="swatch"
+                type="button"
+                aria-label={text[swatch.label]}
+                aria-pressed={config.themeAccent === swatch.id}
+                style={{ background: swatch.color, color: swatch.ink }}
+                onClick={() => vscode.postMessage({ type: "updateConfig", config: { themeAccent: swatch.id } })}
+              >
+                {config.themeAccent === swatch.id ? <CheckMark /> : null}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div class="field-block">
+          <span>{text.fontScale}</span>
+          <div class="segmented" role="group" aria-label={text.fontScale}>
+            {FONT_SCALES.map((scale) => (
+              <button
+                key={scale}
+                type="button"
+                aria-pressed={config.fontScale === scale}
+                onClick={() => vscode.postMessage({ type: "updateConfig", config: { fontScale: scale } })}
+              >
+                {text[FONT_LABELS[scale]]}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div class="field-block">
+          <span>{text.layoutPreset}</span>
+          <div class="segmented" role="group" aria-label={text.layoutPreset}>
+            {LAYOUT_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={config.layoutPreset === preset}
+                onClick={() => vscode.postMessage({ type: "updateConfig", config: { layoutPreset: preset } })}
+              >
+                {text[LAYOUT_LABELS[preset]]}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section class="card">
+        <h2>{text.versionCard}</h2>
+        <div class="kv">
+          <div><span>{text.currentVersion}</span><strong>{versionUpdate?.currentVersion ?? "--"}</strong></div>
+          <div><span>{text.latestVersion}</span><strong>{versionStatusText(versionUpdate, text)}</strong></div>
+        </div>
+        <div class="button-row">
+          <button
+            class="primary"
+            type="button"
+            disabled={versionUpdate?.status === "checking"}
+            onClick={() => vscode.postMessage({ type: "checkUpdates", force: true })}
+          >
+            {versionUpdate?.status === "checking" ? text.versionChecking : text.checkUpdates}
+          </button>
+          {versionUpdate?.updateAvailable ? (
+            <button type="button" onClick={() => vscode.postMessage({ type: "openExternalUrl", url: versionUpdate.releaseUrl })}>
+              {text.openRelease}
+            </button>
+          ) : null}
+        </div>
+      </section>
+    </>
+  );
+}
+
+type MutableStructure = { -readonly [K in keyof LayoutStructureConfig]: boolean };
+
+function StructurePanel({ vscode, config, text }: { vscode: VsCodeApi; config: ExtensionConfig; text: Copy }) {
+  const structureRef = useRef(config.structure);
+  const pendingRef = useRef<Partial<MutableStructure>>({});
+  const [structure, setStructure] = useState(config.structure);
+  useEffect(() => {
+    if (config.layoutPreset !== "custom") {
+      pendingRef.current = {};
+      structureRef.current = config.structure;
+      setStructure(config.structure);
+      return;
+    }
+    const pending = pendingRef.current;
+    let held = false;
+    const merged: MutableStructure = { ...config.structure };
+    for (const [key] of STRUCTURE_FIELDS) {
+      const wanted = pending[key];
+      if (typeof wanted !== "boolean") continue;
+      if (config.structure[key] === wanted) {
+        delete pending[key];
+        continue;
+      }
+      merged[key] = wanted;
+      held = true;
+    }
+    structureRef.current = held ? merged : config.structure;
+    setStructure(structureRef.current);
+  }, [config.structure, config.layoutPreset]);
+  return (
+    <section class="card">
+      <h2>{text.structureCard}</h2>
+      {STRUCTURE_FIELDS.map(([key, label]) => (
+        <SwitchControl
+          key={key}
+          pressed={structure[key]}
+          label={text[label]}
+          onToggle={() => {
+            const next = !structureRef.current[key];
+            const updated: LayoutStructureConfig = { ...structureRef.current, [key]: next };
+            structureRef.current = updated;
+            pendingRef.current = { ...pendingRef.current, [key]: next };
+            setStructure(updated);
+            const patch: Partial<LayoutStructureConfig> = { [key]: next };
+            vscode.postMessage({ type: "updateConfig", config: { layoutPreset: "custom", structure: patch } });
+          }}
+        />
+      ))}
+    </section>
+  );
+}
+
+function IndeterminateCheckbox({
+  checked,
+  indeterminate,
+  label,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  label: string;
+  disabled?: boolean;
+  onChange(): void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate, checked]);
+  return (
+    <label class="check-line">
+      <input ref={ref} type="checkbox" checked={checked} disabled={disabled} aria-label={label} onChange={onChange} />
+      <span>{label}</span>
+    </label>
+  );
+}
+
+function SessionsPanel({
+  vscode,
+  sessions,
+  loading,
+  text,
+  language,
+}: {
+  vscode: VsCodeApi;
+  sessions: LocalSessionsSnapshot | null;
+  loading: boolean;
+  text: Copy;
+  language: ResolvedLanguage;
+}) {
+  const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<SessionSort>("recent");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    if (sessions != null) return;
+    vscode.postMessage({ type: "scanLocalSessions" });
+  }, [sessions, vscode]);
+
+  useEffect(() => {
+    setSelected(new Set());
+    setConfirming(false);
+  }, [query]);
+
+  useEffect(() => {
+    if (!sessions) return;
+    const live = new Set(sessions.sessions.filter((item) => item.deletable).map((item) => item.id));
+    setSelected((current) => {
+      const next = new Set([...current].filter((id) => live.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [sessions]);
+
+  const needle = query.trim().toLowerCase();
+  const visible = [...(sessions?.sessions ?? [])]
+    .filter((item) => !needle || [item.title, item.projectName, item.projectSlug, item.id].some((field) => field.toLowerCase().includes(needle)))
+    .sort((left, right) => (
+      sortMode === "size"
+        ? right.sizeBytes - left.sizeBytes || right.updatedAt.localeCompare(left.updatedAt)
+        : right.updatedAt.localeCompare(left.updatedAt)
+    ));
+  const selectable = visible.filter((item) => item.deletable);
+  const selectedVisible = selectable.filter((item) => selected.has(item.id)).length;
+  const allChecked = selectable.length > 0 && selectedVisible === selectable.length;
+  const selectedIds = [...selected];
+
+  function toggleAll() {
+    setConfirming(false);
+    setSelected((current) => {
+      const next = new Set(current);
+      if (allChecked) {
+        for (const item of selectable) next.delete(item.id);
+      } else {
+        for (const item of selectable) next.add(item.id);
+      }
+      return next;
+    });
+  }
+
+  function toggleOne(id: string) {
+    setConfirming(false);
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  return (
+    <section class="card">
+      <div class="trend-head">
+        <h2>{text.sessionsTitle}</h2>
+        <button type="button" disabled={loading} onClick={() => vscode.postMessage({ type: "scanLocalSessions" })}>
+          {text.sessionsRefresh}
+        </button>
+      </div>
+      <p class="hint">
+        {sessions
+          ? fillTemplate(text.sessionsSummary, { count: String(sessions.totalCount), size: formatBytes(sessions.totalSizeBytes) })
+          : text.sessionsLoading}
+      </p>
+      {loading ? <p class="loading-note">{text.sessionsLoading}</p> : null}
+      <div class="session-tools">
+        <input
+          type="search"
+          value={query}
+          placeholder={text.sessionsSearch}
+          aria-label={text.sessionsSearch}
+          onInput={(event) => setQuery((event.currentTarget as HTMLInputElement).value)}
+        />
+        <select
+          aria-label={text.sessionsSort}
+          value={sortMode}
+          onChange={(event) => setSortMode((event.currentTarget as HTMLSelectElement).value as SessionSort)}
+        >
+          <option value="recent">{text.sessionsSortRecent}</option>
+          <option value="size">{text.sessionsSortSize}</option>
+        </select>
+      </div>
+      <div class="session-tools">
+        <IndeterminateCheckbox
+          checked={allChecked}
+          indeterminate={selectedVisible > 0 && !allChecked}
+          label={text.sessionsSelectAll}
+          disabled={selectable.length === 0}
+          onChange={toggleAll}
+        />
+        {confirming ? (
+          <div class="confirm-row">
+            <button
+              class="primary"
+              type="button"
+              onClick={() => {
+                vscode.postMessage({ type: "deleteLocalSessions", ids: selectedIds });
+                setConfirming(false);
+                setSelected(new Set());
+              }}
+            >
+              {fillTemplate(text.sessionsConfirm, { count: String(selectedIds.length) })}
+            </button>
+            <button type="button" onClick={() => setConfirming(false)}>{text.sessionsCancel}</button>
+          </div>
+        ) : (
+          <button type="button" disabled={selectedIds.length === 0} onClick={() => setConfirming(true)}>
+            {text.sessionsDelete}
+          </button>
+        )}
+      </div>
+      {sessions && visible.length === 0 ? (
+        <p class="empty">{sessions.sessions.length === 0 ? text.sessionsEmpty : text.sessionsNoMatch}</p>
+      ) : null}
+      <div class="session-list">
+        {visible.map((item) => (
+          <label class="session-row" key={`${item.projectSlug}-${item.id}`}>
+            <input type="checkbox" disabled={!item.deletable} checked={selected.has(item.id)} onChange={() => toggleOne(item.id)} />
+            <span class="min-w-0">
+              <span class="session-title" title={item.title}>{item.title || item.id}</span>
+              <span class="hint">{item.projectName} · {formatTimestamp(item.updatedAt, language)}</span>
+            </span>
+            <span class="session-badges">
+              <span class="pill">{formatBytes(item.sizeBytes)}</span>
+              {item.subagentCount > 0 ? <span class="pill">{fillTemplate(text.sessionsSubagents, { count: String(item.subagentCount) })}</span> : null}
+            </span>
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function ControlsTab({
   vscode,
   snapshot,
@@ -531,6 +1758,9 @@ function ControlsTab({
   rateMode,
   updatingRates,
   browserLoginActive,
+  localSessions,
+  localSessionsLoading,
+  versionUpdate,
   onUpdatingRates,
 }: {
   vscode: VsCodeApi;
@@ -547,11 +1777,35 @@ function ControlsTab({
   rateMode: EffectiveRateMode;
   updatingRates: boolean;
   browserLoginActive: boolean;
+  localSessions: LocalSessionsSnapshot | null;
+  localSessionsLoading: boolean;
+  versionUpdate: VersionUpdateState | null;
   onUpdatingRates(active: boolean): void;
 }) {
   const updated = exchangeRates.updatedAt ? formatTimestamp(exchangeRates.updatedAt, language) : text.rateNever;
+  const [section, setSection] = useState<ControlSection>("general");
+  const sections = [
+    ["general", "subtabGeneral"],
+    ["structure", "subtabStructure"],
+    ["sessions", "subtabSessions"],
+    ["other", "subtabOther"],
+  ] as const satisfies readonly (readonly [ControlSection, keyof Copy])[];
   return (
     <div class="stack" role="tabpanel">
+      <nav class="tabs" role="tablist" aria-label={text.controlsSections}>
+        {sections.map(([id, label]) => (
+          <button key={id} class="tab" type="button" role="tab" aria-selected={section === id} onClick={() => setSection(id)}>
+            {text[label]}
+          </button>
+        ))}
+      </nav>
+      {section === "general" ? <GeneralPanel vscode={vscode} config={config} text={text} versionUpdate={versionUpdate} /> : null}
+      {section === "structure" ? <StructurePanel vscode={vscode} config={config} text={text} /> : null}
+      {section === "sessions" ? (
+        <SessionsPanel vscode={vscode} sessions={localSessions} loading={localSessionsLoading} text={text} language={language} />
+      ) : null}
+      {section === "other" ? (
+      <>
       <section class="card">
         <h2>{text.currencyCard}</h2>
         <div class="settings-grid">
@@ -634,7 +1888,7 @@ function ControlsTab({
         ) : <p class="empty">{text.unavailable}</p>}
       </section>
       <section class="card">
-        <h2>{text.settingsTitle}</h2>
+        <h2>{text.pollCard}</h2>
         <div class="settings-grid">
           <label class="field">{text.poll}
             <input
@@ -651,25 +1905,10 @@ function ControlsTab({
             />
             <span>{text.pollHint}</span>
           </label>
-          <label class="field">{text.language}
-            <select
-              value={config.language}
-              aria-label={text.language}
-              onChange={(event) => {
-                const value = (event.currentTarget as HTMLSelectElement).value;
-                if (isDisplayLanguage(value)) {
-                  vscode.postMessage({ type: "updateConfig", config: { language: value } });
-                }
-              }}
-            >
-              <option value="auto">{text.auto}</option>
-              {LANGUAGE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
         </div>
       </section>
+      </>
+      ) : null}
     </div>
   );
 }
@@ -796,28 +2035,47 @@ function AuthCapsule({
   );
 }
 
-function MetricCard({ label, value, hint, tone }: { label: string; value: string; hint: string; tone: Tone }) {
+function MetricCard({
+  label,
+  value,
+  hint,
+  tone,
+  secondary,
+}: {
+  label: string;
+  value: string;
+  hint: string;
+  tone: Tone;
+  secondary?: string | null;
+}) {
   return (
     <section class="card metric min-w-0">
       <h3 class="metric-label">{label}</h3>
-      <p class={`metric-value tone-${tone}`}>{value}</p>
+      <p class={`metric-value tone-${tone}`} title={value}>{value}</p>
+      {secondary ? <p class="dual-secondary">{secondary}</p> : null}
       <p class="hint">{hint}</p>
     </section>
   );
 }
 
-function StatTile({ label, value }: { label: string; value: string }) {
-  return (
-    <section class="card min-w-0">
-      <h3>{label}</h3>
-      <p class="stat-value">{value}</p>
-    </section>
-  );
-}
-
-function QuotaRow({ name, amount, meta, percent }: { name: string; amount: string; meta: string; percent: number | null }) {
+function QuotaRow({
+  name,
+  amount,
+  meta,
+  percent,
+  pacing = null,
+  pacingLabel = null,
+}: {
+  name: string;
+  amount: string;
+  meta: string;
+  percent: number | null;
+  pacing?: number | null;
+  pacingLabel?: string | null;
+}) {
   const tone = percentTone(percent);
   const width = percent == null ? 0 : Math.max(0, Math.min(percent, 100));
+  const marker = pacing == null ? null : Math.max(0, Math.min(100, pacing));
   return (
     <div class="quota-row">
       <div class="quota-head">
@@ -827,8 +2085,11 @@ function QuotaRow({ name, amount, meta, percent }: { name: string; amount: strin
         </div>
         <div class="quota-meta">{meta}</div>
       </div>
-      <div class="track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined} aria-label={name}>
-        <div class={`fill fill-${tone}`} style={{ width: `${width}%` }} />
+      <div class="track-wrap">
+        <div class="track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined} aria-label={name}>
+          <div class={`fill fill-${tone}`} style={{ width: `${width}%` }} />
+        </div>
+        {marker != null && pacingLabel ? <span class="pacing-marker" style={{ left: `${marker}%` }} title={pacingLabel} role="img" aria-label={pacingLabel} /> : null}
       </div>
     </div>
   );
@@ -903,7 +2164,7 @@ function ModelBlock({
 
 function RefreshIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" style={{ strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round" }} aria-hidden="true">
       <path d="M21 12a9 9 0 1 1-2.64-6.36" />
       <path d="M21 3v6h-6" />
     </svg>

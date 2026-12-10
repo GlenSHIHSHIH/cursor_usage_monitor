@@ -8,20 +8,25 @@ import { StateDbReader } from "./auth/state-db";
 import { TokenRefresher } from "./auth/refresh";
 import { ConnectClient } from "./api/connect-client";
 import { DashboardRestClient } from "./api/rest-client";
-import { sanitizeExtensionConfig } from "./core/config";
+import { sanitizeExtensionConfig, structureForPreset } from "./core/config";
 import { CommandId, ViewId } from "./core/contracts";
 import { ExchangeRateService } from "./core/exchange-rate";
+import { LocalSessionService } from "./core/local-sessions";
 import { SnapshotCache } from "./core/cache";
 import { resolveLanguage, type ResolvedLanguage } from "./core/format";
 import { SnapshotMerger } from "./core/merge-snapshot";
 import { UsagePoller } from "./core/poller";
 import { redactSecrets } from "./core/redact";
+import { StatsService } from "./core/stats-service";
 import { highestThreshold } from "./core/thresholds";
 import { ErrorCode, UsageMonitorError, type ExchangeRateState, type ExtensionConfig, type UsageSnapshot } from "./core/types";
 import { UsageService } from "./core/usage-service";
+import { isAllowedExternalUrl, VersionCheckService } from "./core/version-check";
 import { StatusBarView } from "./ui/statusBar/status-bar";
 import { DashboardView } from "./ui/webview/panel";
 import type { ExtensionConfigUpdate } from "./ui/webview/protocol";
+
+const LAYOUT_STRUCTURE_STATE_KEY = "cursorUsageMonitor.layoutStructure.v1";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const output = vscode.window.createOutputChannel("Cursor Usage Monitor");
@@ -40,15 +45,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const cache = new SnapshotCache(context.globalState);
   const exchangeRates = new ExchangeRateService(context.globalState);
   let rateUpdate: Promise<void> | null = null;
+  const connect = new ConnectClient();
   const service = new UsageService({
     auth,
-    connect: new ConnectClient(),
+    connect,
     rest: new DashboardRestClient(),
     merger: new SnapshotMerger(),
     cache,
   });
+  const localSessions = new LocalSessionService();
   const statusBar = new StatusBarView();
   let current: UsageSnapshot | null = null;
+  const stats = new StatsService({
+    auth,
+    connect,
+    localSessions,
+    getCurrentCycle: () => current?.cycle ?? null,
+  });
+  const versionCheck = new VersionCheckService();
 
   const dashboard = new DashboardView(context.extensionUri, {
     refresh: async () => {
@@ -63,11 +77,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     signOutBrowserAuth: () => signOutBrowserAuth(),
     updateConfig: (patch) => applyConfig(patch),
     updateExchangeRates: () => updateExchangeRates(),
-    ready: () => publishState(),
+    ready: () => {
+      publishState();
+      void versionCheck.checkForUpdates(readPackageVersion(context), false).then((state) => {
+        dashboard.renderVersionUpdate(state);
+      });
+    },
+    queryStats: (query) => queryStats(query),
+    queryMonthlyHistory: (year) => queryMonthlyHistory(year),
+    scanLocalSessions: () => scanLocalSessions(),
+    deleteLocalSessions: (ids) => deleteLocalSessions(ids),
+    checkUpdates: (force) => checkUpdates(force),
+    openExternalUrl: (url) => openExternalUrl(url),
   });
 
   const poller = new UsagePoller({
-    getConfig: readConfig,
+    getConfig: () => readConfig(context),
     refreshOnce: () => service.refresh(),
     onError: (error) => reportFailure(error),
   });
@@ -93,7 +118,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand(CommandId.updateExchangeRates, () => updateExchangeRates()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (!event.affectsConfiguration("cursorUsageMonitor")) return;
-      const config = readConfig();
+      const config = readConfig(context);
       statusBar.setVisible(readShowStatusBar());
       statusBar.applyPresentation(config, exchangeRates.getState(), vscode.env.language);
       poller.applyConfig(config);
@@ -110,7 +135,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     poller,
   );
 
-  const initial = readConfig();
+  const initial = readConfig(context);
   statusBar.setVisible(readShowStatusBar());
   statusBar.applyPresentation(initial, exchangeRates.getState(), vscode.env.language);
   dashboard.renderConfig(initial);
@@ -124,7 +149,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   poller.start();
 
   function publishState(): void {
-    const config = readConfig();
+    const config = readConfig(context);
     statusBar.applyPresentation(config, exchangeRates.getState(), vscode.env.language);
     dashboard.renderConfig(config);
     dashboard.renderExchangeRates(exchangeRates.getState());
@@ -161,7 +186,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   function publishRates(state: ExchangeRateState): void {
-    const config = readConfig();
+    const config = readConfig(context);
     statusBar.applyPresentation(config, state, vscode.env.language);
     dashboard.renderExchangeRates(state);
     if (current) {
@@ -289,18 +314,85 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   async function applyConfig(patch: ExtensionConfigUpdate): Promise<void> {
+    const next = mergeConfigUpdate(readConfig(context), patch);
+    await context.globalState.update(LAYOUT_STRUCTURE_STATE_KEY, next.structure);
     const config = vscode.workspace.getConfiguration("cursorUsageMonitor");
     const target = vscode.ConfigurationTarget.Global;
-    if (patch.pollIntervalSeconds != null) {
-      const next = sanitizeExtensionConfig({ pollIntervalSeconds: patch.pollIntervalSeconds }).pollIntervalSeconds;
-      await config.update("pollIntervalSeconds", next, target);
+    if (patch.pollIntervalSeconds != null) await config.update("pollIntervalSeconds", next.pollIntervalSeconds, target);
+    if (patch.language) await config.update("language", next.language, target);
+    if (patch.currency) await config.update("currency", next.currency, target);
+    if (patch.dualCurrency != null) await config.update("dualCurrency", next.dualCurrency, target);
+    if (patch.themeAccent) await config.update("themeAccent", next.themeAccent, target);
+    if (patch.fontScale) await config.update("fontScale", next.fontScale, target);
+    if (patch.layoutPreset) await config.update("layoutPreset", next.layoutPreset, target);
+    poller.applyConfig(next);
+    statusBar.applyPresentation(next, exchangeRates.getState(), vscode.env.language);
+    dashboard.renderConfig(next);
+  }
+
+  async function queryStats(query: Parameters<StatsService["queryStats"]>[0]): Promise<void> {
+    dashboard.renderStatsLoading(true);
+    try {
+      dashboard.renderStatsReport(await stats.queryStats(query));
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      dashboard.renderStatsLoading(false);
     }
-    if (patch.language) await config.update("language", patch.language, target);
-    if (patch.currency) await config.update("currency", patch.currency, target);
+  }
+
+  async function queryMonthlyHistory(year: number): Promise<void> {
+    dashboard.renderStatsLoading(true);
+    try {
+      dashboard.renderMonthlyHistory(await stats.queryMonthlyHistory(year));
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      dashboard.renderStatsLoading(false);
+    }
+  }
+
+  async function scanLocalSessions(): Promise<void> {
+    dashboard.renderLocalSessionsLoading(true);
+    try {
+      dashboard.renderLocalSessions(await localSessions.scanSessions());
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      dashboard.renderLocalSessionsLoading(false);
+    }
+  }
+
+  async function deleteLocalSessions(ids: readonly string[]): Promise<void> {
+    dashboard.renderLocalSessionsLoading(true);
+    try {
+      const result = await localSessions.deleteSessions(ids);
+      dashboard.renderLocalSessions(await localSessions.scanSessions());
+      if (result.failedIds.length > 0) {
+        dashboard.renderError(ErrorCode.UpstreamFailed, "Some sessions could not be deleted.");
+      }
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      dashboard.renderLocalSessionsLoading(false);
+    }
+  }
+
+  async function checkUpdates(force: boolean): Promise<void> {
+    const state = await versionCheck.checkForUpdates(readPackageVersion(context), force);
+    dashboard.renderVersionUpdate(state);
+  }
+
+  async function openExternalUrl(url: string): Promise<void> {
+    if (!isAllowedExternalUrl(url)) {
+      dashboard.renderError(ErrorCode.ConfigInvalid, "Link is not allowed.");
+      return;
+    }
+    await vscode.env.openExternal(vscode.Uri.parse(url));
   }
 
   function activeLanguage(): ResolvedLanguage {
-    return resolveLanguage(readConfig().language, vscode.env.language);
+    return resolveLanguage(readConfig(context).language, vscode.env.language);
   }
 }
 
@@ -389,12 +481,44 @@ const HOST_MESSAGES: Readonly<Record<ResolvedLanguage, HostMessages>> = {
   },
 };
 
-function readConfig(): ExtensionConfig {
+function readConfig(context: vscode.ExtensionContext): ExtensionConfig {
   const config = vscode.workspace.getConfiguration("cursorUsageMonitor");
   return sanitizeExtensionConfig({
     pollIntervalSeconds: config.get<number>("pollIntervalSeconds"),
     language: config.get<string>("language"),
     currency: config.get<string>("currency"),
+    dualCurrency: config.get<boolean>("dualCurrency"),
+    themeAccent: config.get<string>("themeAccent"),
+    fontScale: config.get<string>("fontScale"),
+    layoutPreset: config.get<string>("layoutPreset"),
+    structure: context.globalState.get(LAYOUT_STRUCTURE_STATE_KEY),
+  });
+}
+
+function readPackageVersion(context: vscode.ExtensionContext): string {
+  const version = (context.extension.packageJSON as { version?: unknown }).version;
+  return typeof version === "string" && version.trim() ? version : "0.0.0";
+}
+
+function mergeConfigUpdate(current: ExtensionConfig, patch: ExtensionConfigUpdate): ExtensionConfig {
+  const layoutPreset = patch.layoutPreset ?? current.layoutPreset;
+  const presetChanged = patch.layoutPreset != null && patch.layoutPreset !== current.layoutPreset;
+  const baseStructure = presetChanged && layoutPreset !== "custom" ? structureForPreset(layoutPreset) : current.structure;
+  const structure =
+    patch.structure != null
+      ? { ...baseStructure, ...patch.structure }
+      : presetChanged && layoutPreset !== "custom"
+        ? undefined
+        : baseStructure;
+  return sanitizeExtensionConfig({
+    pollIntervalSeconds: patch.pollIntervalSeconds ?? current.pollIntervalSeconds,
+    language: patch.language ?? current.language,
+    currency: patch.currency ?? current.currency,
+    dualCurrency: patch.dualCurrency ?? current.dualCurrency,
+    themeAccent: patch.themeAccent ?? current.themeAccent,
+    fontScale: patch.fontScale ?? current.fontScale,
+    layoutPreset,
+    structure,
   });
 }
 

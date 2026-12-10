@@ -16,12 +16,18 @@ import type {
 } from "../api/types";
 import type { AuthDiagnosis } from "../auth/types";
 import type {
+  DeleteSessionsResult,
   ErrorCode,
   ExchangeRateState,
   ExtensionConfig,
   IsoDateTime,
+  LocalSessionsSnapshot,
+  MonthlyHistoryReport,
+  StatsQuery,
+  StatsReport,
   ThresholdLevel,
   UsageSnapshot,
+  VersionUpdateState,
 } from "./types";
 
 export const CommandId = {
@@ -38,6 +44,10 @@ export const ConfigKey = {
   language: "cursorUsageMonitor.language",
   currency: "cursorUsageMonitor.currency",
   showStatusBar: "cursorUsageMonitor.showStatusBar",
+  dualCurrency: "cursorUsageMonitor.dualCurrency",
+  themeAccent: "cursorUsageMonitor.themeAccent",
+  fontScale: "cursorUsageMonitor.fontScale",
+  layoutPreset: "cursorUsageMonitor.layoutPreset",
 } as const;
 
 export type ConfigKey = (typeof ConfigKey)[keyof typeof ConfigKey];
@@ -121,4 +131,21 @@ export interface IDashboardView extends Disposable {
   renderDiagnosis(diagnosis: AuthDiagnosis): void;
   renderLoading(active: boolean): void;
   renderError(code: ErrorCode, message: string): void;
+}
+
+/** 區間統計、趨勢與月歷。實作不得回傳憑證。 */
+export interface IStatsService {
+  queryStats(query: StatsQuery): Promise<StatsReport>;
+  queryMonthlyHistory(year: number): Promise<MonthlyHistoryReport>;
+}
+
+/** 本機 transcript session 掃描與刪除。回傳只含 id 與計量，不含檔案內容。 */
+export interface ILocalSessionService {
+  scanSessions(): Promise<LocalSessionsSnapshot>;
+  deleteSessions(ids: readonly string[]): Promise<DeleteSessionsResult>;
+}
+
+/** 版本檢查。`releaseUrl` 是公開發行頁，不是憑證。 */
+export interface IVersionCheckService {
+  checkForUpdates(currentVersion: string, force?: boolean): Promise<VersionUpdateState>;
 }

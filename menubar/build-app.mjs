@@ -201,7 +201,12 @@ function main() {
     // Ad-hoc codesign is best-effort.
   }
 
+  const zipPath = join(distAppDir, "Cursor-Usage-Monitor-macOS.zip");
+  rmSync(zipPath, { force: true });
+  execFileSync("ditto", ["-c", "-k", "--keepParent", appBundleDir, zipPath], { stdio: "inherit" });
+
   console.log(`Built ${appBundleDir}`);
+  console.log(`Zipped ${zipPath}`);
 }
 
 main();

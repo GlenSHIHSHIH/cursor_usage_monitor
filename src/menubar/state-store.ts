@@ -41,6 +41,11 @@ export class FileStateStore implements SnapshotStateStore, ExchangeRateStore {
       pollIntervalSeconds: raw.pollIntervalSeconds,
       language: raw.language,
       currency: raw.currency,
+      dualCurrency: raw.dualCurrency,
+      themeAccent: raw.themeAccent,
+      fontScale: raw.fontScale,
+      layoutPreset: raw.layoutPreset,
+      structure: raw.structure,
     });
   }
 

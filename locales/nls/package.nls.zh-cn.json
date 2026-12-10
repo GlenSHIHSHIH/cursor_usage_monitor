@@ -23,5 +23,9 @@
   "config.currency.description": "用于显示费用的币种。金额以 USD 存储，并按在线汇率或内置汇率换算。",
   "config.showStatusBar.description": "在底部状态栏显示用量指示器。默认为显示。",
   "view.container.title": "用量",
-  "view.dashboard.name": "仪表板"
+  "view.dashboard.name": "仪表板",
+  "config.dualCurrency.description": "以美元作为主金额；当显示币种不是美元时，同时显示参考币种。",
+  "config.themeAccent.description": "仪表板强调色。host 跟随编辑器主题。",
+  "config.fontScale.description": "仪表板字号。",
+  "config.layoutPreset.description": "仪表板布局预设。custom 会保留各区块开关。"
 }

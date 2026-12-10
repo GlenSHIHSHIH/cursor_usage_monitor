@@ -26,7 +26,7 @@ private final class DashboardWebViewController: NSViewController {
     init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        self.webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 680), configuration: config)
+        self.webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 500, height: 720), configuration: config)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -36,7 +36,7 @@ private final class DashboardWebViewController: NSViewController {
     }
 
     override func loadView() {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 680))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 720))
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor(srgbRed: 0.094, green: 0.094, blue: 0.106, alpha: 1.0).cgColor
 
@@ -117,7 +117,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func setupPopover() {
-        popover.contentSize = NSSize(width: 460, height: 680)
+        popover.contentSize = NSSize(width: 500, height: 720)
         popover.behavior = .transient
         popover.animates = true
         popover.appearance = NSAppearance(named: .darkAqua)

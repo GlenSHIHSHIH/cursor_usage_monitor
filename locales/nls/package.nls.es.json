@@ -23,5 +23,9 @@
   "config.currency.description": "Moneda usada para mostrar el gasto. Los importes se guardan en USD y se convierten con la tasa en vivo o la integrada.",
   "config.showStatusBar.description": "Muestra el indicador de uso en la barra de estado inferior. Visible de forma predeterminada.",
   "view.container.title": "Uso",
-  "view.dashboard.name": "Panel"
+  "view.dashboard.name": "Panel",
+  "config.dualCurrency.description": "Muestra USD como importe principal y la moneda seleccionada como referencia cuando no es USD.",
+  "config.themeAccent.description": "Color de acento del panel. host sigue el tema del editor.",
+  "config.fontScale.description": "Escala tipográfica del panel.",
+  "config.layoutPreset.description": "Diseño predeterminado del panel. custom conserva los interruptores de estructura."
 }

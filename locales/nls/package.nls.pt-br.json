@@ -23,5 +23,9 @@
   "config.currency.description": "Moeda usada para exibir os gastos. Os valores são armazenados em USD e convertidos pela taxa online ou integrada.",
   "config.showStatusBar.description": "Exibe o indicador de uso na barra de status inferior. Exibido por padrão.",
   "view.container.title": "Uso",
-  "view.dashboard.name": "Painel"
+  "view.dashboard.name": "Painel",
+  "config.dualCurrency.description": "Mostra USD como valor principal e a moeda selecionada como referência quando ela não for USD.",
+  "config.themeAccent.description": "Cor de destaque do painel. host segue o tema do editor.",
+  "config.fontScale.description": "Escala de fonte do painel.",
+  "config.layoutPreset.description": "Predefinição de layout. custom mantém os interruptores de estrutura."
 }

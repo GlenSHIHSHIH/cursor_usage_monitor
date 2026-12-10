@@ -23,5 +23,9 @@
   "config.currency.description": "지출 표시에 사용할 통화입니다. 금액은 USD로 저장되며 실시간 환율 또는 기본 환율로 변환됩니다.",
   "config.showStatusBar.description": "하단 상태 표시줄에 사용량 표시기를 표시합니다. 기본값은 표시입니다.",
   "view.container.title": "사용량",
-  "view.dashboard.name": "대시보드"
+  "view.dashboard.name": "대시보드",
+  "config.dualCurrency.description": "기본 금액을 USD로 표시하고, 표시 통화가 USD가 아니면 참고 통화를 함께 보여 줍니다.",
+  "config.themeAccent.description": "대시보드 강조색입니다. host는 편집기 테마를 따릅니다.",
+  "config.fontScale.description": "대시보드 글자 크기입니다.",
+  "config.layoutPreset.description": "대시보드 레이아웃 프리셋입니다. custom은 구성 토글을 유지합니다."
 }

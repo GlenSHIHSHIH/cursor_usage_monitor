@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -17,22 +17,33 @@ import { TokenRefresher } from "../auth/refresh";
 import { StateDbReader } from "../auth/state-db";
 import type { AuthDiagnosis, IBrowserAuthStore, IBrowserLoginClient } from "../auth/types";
 import { SnapshotCache } from "../core/cache";
-import { isDisplayCurrency, isDisplayLanguage, sanitizeExtensionConfig } from "../core/config";
+import { isDisplayCurrency, isDisplayLanguage, isFontScale, isLayoutPreset, isThemeAccent, sanitizeExtensionConfig, structureForPreset } from "../core/config";
+import type { ILocalSessionService, IVersionCheckService } from "../core/contracts";
 import { ExchangeRateService } from "../core/exchange-rate";
 import { formatStatusCapsule, resolveLanguage, type ResolvedLanguage } from "../core/format";
+import { LocalSessionService } from "../core/local-sessions";
 import { SnapshotMerger } from "../core/merge-snapshot";
 import { UsagePoller } from "../core/poller";
 import { redactSecrets } from "../core/redact";
+import { StatsService } from "../core/stats-service";
 import { highestThreshold } from "../core/thresholds";
 import {
   ErrorCode,
+  STATS_RANGE_PRESETS,
   UsageMonitorError,
   type ExchangeRateState,
   type ExtensionConfig,
+  type LayoutStructureConfig,
+  type LocalSessionsSnapshot,
+  type MonthlyHistoryReport,
+  type StatsQuery,
+  type StatsReport,
   type ThresholdLevel,
   type UsageSnapshot,
+  type VersionUpdateState,
 } from "../core/types";
 import { UsageService } from "../core/usage-service";
+import { isAllowedExternalUrl, VersionCheckService } from "../core/version-check";
 import type {
   ExtensionConfigUpdate,
   ExtensionToWebviewMessage,
@@ -133,6 +144,9 @@ export interface MenuBarServerOptions {
   readonly connectClient?: ConnectClient;
   readonly restClient?: DashboardRestClient;
   readonly exchangeRateService?: ExchangeRateService;
+  readonly currentVersion?: string;
+  readonly localSessionService?: ILocalSessionService;
+  readonly versionCheckService?: IVersionCheckService;
 }
 
 export interface MenuBarServerHandle {
@@ -162,13 +176,17 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
       browserAuthStore,
     });
   const exchangeRates = options.exchangeRateService ?? new ExchangeRateService(store);
+  const connect = options.connectClient ?? new ConnectClient();
   const service = new UsageService({
     auth,
-    connect: options.connectClient ?? new ConnectClient(),
+    connect,
     rest: options.restClient ?? new DashboardRestClient(),
     merger: new SnapshotMerger(),
     cache,
   });
+  const localSessions = options.localSessionService ?? new LocalSessionService();
+  const versionCheck = options.versionCheckService ?? new VersionCheckService();
+  const currentVersion = options.currentVersion ?? readInstalledVersion();
 
   const hostLocale = options.hostLocale ?? resolveHostLocale();
   let config: ExtensionConfig = store.getConfig();
@@ -176,7 +194,20 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   let latestDiagnosis: AuthDiagnosis | null = null;
   let latestLoading = false;
   let latestError: { code: ErrorCode; message: string } | null = null;
+  let latestStats: StatsReport | null = null;
+  let latestStatsLoading: boolean | null = null;
+  let latestMonthly: MonthlyHistoryReport | null = null;
+  let latestSessions: LocalSessionsSnapshot | null = null;
+  let latestSessionsLoading: boolean | null = null;
+  let latestVersion: VersionUpdateState | null = null;
+  const stats = new StatsService({
+    auth,
+    connect,
+    localSessions,
+    getCurrentCycle: () => current?.cycle ?? null,
+  });
   let rateUpdate: Promise<void> | null = null;
+  let configWrite: Promise<void> = Promise.resolve();
   let diagnosisTail: Promise<void> = Promise.resolve();
   let initialRoundCompleted = current !== null;
 
@@ -222,6 +253,12 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     if (latestError) {
       writeSse(client, { type: "error", code: latestError.code, message: latestError.message });
     }
+    if (latestStats) writeSse(client, { type: "statsReport", report: latestStats });
+    if (latestStatsLoading != null) writeSse(client, { type: "statsLoading", active: latestStatsLoading });
+    if (latestMonthly) writeSse(client, { type: "monthlyHistory", history: latestMonthly });
+    if (latestSessions) writeSse(client, { type: "localSessions", sessions: latestSessions });
+    if (latestSessionsLoading != null) writeSse(client, { type: "localSessionsLoading", active: latestSessionsLoading });
+    if (latestVersion) writeSse(client, { type: "versionUpdate", state: latestVersion });
   }
 
   function broadcastCurrentState(): void {
@@ -234,6 +271,12 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     if (latestError) {
       broadcast({ type: "error", code: latestError.code, message: latestError.message });
     }
+    if (latestStats) broadcast({ type: "statsReport", report: latestStats });
+    if (latestStatsLoading != null) broadcast({ type: "statsLoading", active: latestStatsLoading });
+    if (latestMonthly) broadcast({ type: "monthlyHistory", history: latestMonthly });
+    if (latestSessions) broadcast({ type: "localSessions", sessions: latestSessions });
+    if (latestSessionsLoading != null) broadcast({ type: "localSessionsLoading", active: latestSessionsLoading });
+    if (latestVersion) broadcast({ type: "versionUpdate", state: latestVersion });
   }
 
   function setLoading(active: boolean): void {
@@ -367,11 +410,7 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   }
 
   async function applyConfig(patch: ExtensionConfigUpdate): Promise<void> {
-    const next = sanitizeExtensionConfig({
-      pollIntervalSeconds: patch.pollIntervalSeconds ?? config.pollIntervalSeconds,
-      language: patch.language ?? config.language,
-      currency: patch.currency ?? config.currency,
-    });
+    const next = mergeConfigUpdate(config, patch);
     config = next;
     await store.saveConfig(next);
     poller.applyConfig(next);
@@ -421,14 +460,123 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
       case "signOutBrowserAuth":
         await signOutBrowserAuth();
         return;
-      case "updateConfig":
-        await applyConfig(sanitizePatch(message.config));
+      case "updateConfig": {
+        const patch = sanitizePatch(message.config);
+        configWrite = configWrite.catch(() => undefined).then(() => applyConfig(patch));
+        await configWrite;
         return;
+      }
       case "updateExchangeRates":
         await updateExchangeRates();
         return;
       case "openSettings":
         return;
+      case "queryStats":
+        await publishStats(message.query);
+        return;
+      case "queryMonthlyHistory":
+        await publishMonthlyHistory(message.year);
+        return;
+      case "scanLocalSessions":
+        await publishLocalSessions();
+        return;
+      case "deleteLocalSessions":
+        await removeLocalSessions(message.ids);
+        return;
+      case "checkUpdates":
+        await publishVersion(message.force === true);
+        return;
+      case "openExternalUrl":
+        await openAllowedUrl(message.url);
+        return;
+      default:
+        return;
+    }
+  }
+
+  async function publishStats(query: StatsQuery): Promise<void> {
+    latestStatsLoading = true;
+    broadcast({ type: "statsLoading", active: true });
+    try {
+      const report = await stats.queryStats(query);
+      latestStats = report;
+      broadcast({ type: "statsReport", report });
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      latestStatsLoading = false;
+      broadcast({ type: "statsLoading", active: false });
+    }
+  }
+
+  async function publishMonthlyHistory(year: number): Promise<void> {
+    latestStatsLoading = true;
+    broadcast({ type: "statsLoading", active: true });
+    try {
+      const history = await stats.queryMonthlyHistory(year);
+      latestMonthly = history;
+      broadcast({ type: "monthlyHistory", history });
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      latestStatsLoading = false;
+      broadcast({ type: "statsLoading", active: false });
+    }
+  }
+
+  async function publishLocalSessions(): Promise<void> {
+    latestSessionsLoading = true;
+    broadcast({ type: "localSessionsLoading", active: true });
+    try {
+      const sessions = await localSessions.scanSessions();
+      latestSessions = sessions;
+      broadcast({ type: "localSessions", sessions });
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      latestSessionsLoading = false;
+      broadcast({ type: "localSessionsLoading", active: false });
+    }
+  }
+
+  async function removeLocalSessions(ids: readonly string[]): Promise<void> {
+    latestSessionsLoading = true;
+    broadcast({ type: "localSessionsLoading", active: true });
+    try {
+      const result = await localSessions.deleteSessions(ids);
+      const sessions = await localSessions.scanSessions();
+      latestSessions = sessions;
+      broadcast({ type: "localSessions", sessions });
+      if (result.failedIds.length > 0) {
+        const message = "Some sessions could not be deleted.";
+        latestError = { code: ErrorCode.UpstreamFailed, message };
+        broadcast({ type: "error", code: ErrorCode.UpstreamFailed, message });
+      }
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      latestSessionsLoading = false;
+      broadcast({ type: "localSessionsLoading", active: false });
+    }
+  }
+
+  async function publishVersion(force: boolean): Promise<void> {
+    const state = await versionCheck.checkForUpdates(currentVersion, force);
+    latestVersion = state;
+    broadcast({ type: "versionUpdate", state });
+  }
+
+  async function openAllowedUrl(url: string): Promise<void> {
+    if (!isAllowedExternalUrl(url)) {
+      const message = "Link is not allowed.";
+      latestError = { code: ErrorCode.ConfigInvalid, message };
+      broadcast({ type: "error", code: ErrorCode.ConfigInvalid, message });
+      return;
+    }
+    try {
+      await openExternal(url);
+    } catch (error) {
+      reportFailure(error);
     }
   }
 
@@ -555,11 +703,12 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
         sendJson(res, parsedBody.statusCode, { error: parsedBody.error });
         return;
       }
-      if (!isInboundCommand(parsedBody.value)) {
+      const command = normalizeCommand(parsedBody.value);
+      if (!command) {
         sendJson(res, 400, { error: "invalid_command" });
         return;
       }
-      await handleCommand(parsedBody.value);
+      await handleCommand(command);
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -801,32 +950,154 @@ function resolveHostLocale(): string {
   );
 }
 
+const STRUCTURE_KEYS = [
+  "showPacingMarker",
+  "showRecentCallSummary",
+  "showTrendChart",
+  "showMonthlyChart",
+  "showOnDemand",
+  "showCreditGrants",
+  "showRankings",
+] as const satisfies readonly (keyof LayoutStructureConfig)[];
+
 function sanitizePatch(patch: ExtensionConfigUpdate): ExtensionConfigUpdate {
-  const next: {
-    pollIntervalSeconds?: number;
-    language?: ExtensionConfigUpdate["language"];
-    currency?: ExtensionConfigUpdate["currency"];
-  } = {};
-  if (typeof patch.pollIntervalSeconds === "number") next.pollIntervalSeconds = patch.pollIntervalSeconds;
+  const next: { -readonly [K in keyof ExtensionConfigUpdate]?: ExtensionConfigUpdate[K] } = {};
+  if (typeof patch.pollIntervalSeconds === "number" && Number.isFinite(patch.pollIntervalSeconds)) {
+    next.pollIntervalSeconds = patch.pollIntervalSeconds;
+  }
   if (isDisplayLanguage(patch.language)) next.language = patch.language;
   if (isDisplayCurrency(patch.currency)) next.currency = patch.currency;
+  if (typeof patch.dualCurrency === "boolean") next.dualCurrency = patch.dualCurrency;
+  if (isThemeAccent(patch.themeAccent)) next.themeAccent = patch.themeAccent;
+  if (isFontScale(patch.fontScale)) next.fontScale = patch.fontScale;
+  if (isLayoutPreset(patch.layoutPreset)) next.layoutPreset = patch.layoutPreset;
+  const structure = readStructure(patch.structure);
+  if (structure) next.structure = structure;
   return next;
 }
 
-function isInboundCommand(value: unknown): value is WebviewToExtensionMessage {
-  if (!value || typeof value !== "object" || !("type" in value)) return false;
-  const type = (value as { type?: unknown }).type;
-  return (
-    type === "ready" ||
-    type === "refresh" ||
-    type === "openSettings" ||
-    type === "syncIdeAuth" ||
-    type === "browserLogin" ||
-    type === "cancelBrowserLogin" ||
-    type === "signOutBrowserAuth" ||
-    type === "updateExchangeRates" ||
-    type === "updateConfig"
-  );
+function mergeConfigUpdate(current: ExtensionConfig, patch: ExtensionConfigUpdate): ExtensionConfig {
+  const layoutPreset = patch.layoutPreset ?? current.layoutPreset;
+  const presetChanged = patch.layoutPreset != null && patch.layoutPreset !== current.layoutPreset;
+  const baseStructure = presetChanged && layoutPreset !== "custom" ? structureForPreset(layoutPreset) : current.structure;
+  const structure =
+    patch.structure != null
+      ? { ...baseStructure, ...patch.structure }
+      : presetChanged && layoutPreset !== "custom"
+        ? undefined
+        : baseStructure;
+  return sanitizeExtensionConfig({
+    pollIntervalSeconds: patch.pollIntervalSeconds ?? current.pollIntervalSeconds,
+    language: patch.language ?? current.language,
+    currency: patch.currency ?? current.currency,
+    dualCurrency: patch.dualCurrency ?? current.dualCurrency,
+    themeAccent: patch.themeAccent ?? current.themeAccent,
+    fontScale: patch.fontScale ?? current.fontScale,
+    layoutPreset,
+    structure,
+  });
+}
+
+function normalizeCommand(value: unknown): WebviewToExtensionMessage | null {
+  if (!isRecord(value) || typeof value.type !== "string") return null;
+  switch (value.type) {
+    case "ready":
+    case "refresh":
+    case "openSettings":
+    case "syncIdeAuth":
+    case "browserLogin":
+    case "cancelBrowserLogin":
+    case "signOutBrowserAuth":
+    case "updateExchangeRates":
+    case "scanLocalSessions":
+      return { type: value.type };
+    case "updateConfig":
+      return isRecord(value.config) ? { type: "updateConfig", config: value.config as ExtensionConfigUpdate } : null;
+    case "queryStats":
+      return isStatsQuery(value.query) ? { type: "queryStats", query: value.query } : null;
+    case "queryMonthlyHistory":
+      return typeof value.year === "number" && Number.isFinite(value.year) ? { type: "queryMonthlyHistory", year: value.year } : null;
+    case "deleteLocalSessions":
+      return isStringList(value.ids) ? { type: "deleteLocalSessions", ids: value.ids } : null;
+    case "checkUpdates":
+      if (value.force != null && typeof value.force !== "boolean") return null;
+      return value.force == null ? { type: "checkUpdates" } : { type: "checkUpdates", force: value.force };
+    case "openExternalUrl":
+      return typeof value.url === "string" && value.url.length > 0 && value.url.length <= 2048
+        ? { type: "openExternalUrl", url: value.url }
+        : null;
+    default:
+      return null;
+  }
+}
+
+function isStatsQuery(value: unknown): value is StatsQuery {
+  if (!isRecord(value) || typeof value.range !== "string") return false;
+  if (!(STATS_RANGE_PRESETS as readonly string[]).includes(value.range)) return false;
+  if (value.customStartMs != null && (typeof value.customStartMs !== "number" || !Number.isFinite(value.customStartMs))) return false;
+  if (value.customEndMs != null && (typeof value.customEndMs !== "number" || !Number.isFinite(value.customEndMs))) return false;
+  return true;
+}
+
+function isStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length <= 500 && value.every((item) => typeof item === "string");
+}
+
+function readStructure(value: unknown): Partial<LayoutStructureConfig> | undefined {
+  if (!isRecord(value)) return undefined;
+  const next: { -readonly [K in keyof LayoutStructureConfig]?: boolean } = {};
+  let found = false;
+  for (const key of STRUCTURE_KEYS) {
+    const item = value[key];
+    if (typeof item !== "boolean") continue;
+    next[key] = item;
+    found = true;
+  }
+  return found ? next : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readInstalledVersion(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const bundled = readBundleShortVersion(path.join(here, "..", "Info.plist"));
+  if (bundled) return bundled;
+  const candidates = [
+    path.join(here, "../../package.json"),
+    path.join(here, "../package.json"),
+    path.join(process.cwd(), "package.json"),
+  ];
+  for (const candidate of candidates) {
+    const version = readPackageVersion(candidate);
+    if (version) return version;
+  }
+  return "0.0.0";
+}
+
+function readBundleShortVersion(plistPath: string): string | null {
+  try {
+    if (!existsSync(plistPath)) return null;
+    const xml = readFileSync(plistPath, "utf8");
+    const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]*)<\/string>/.exec(xml);
+    const version = match?.[1]?.trim();
+    return version ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+function readPackageVersion(packagePath: string): string | null {
+  try {
+    if (!existsSync(packagePath)) return null;
+    const parsed: unknown = JSON.parse(readFileSync(packagePath, "utf8"));
+    if (!isRecord(parsed) || typeof parsed.version !== "string") return null;
+    const version = parsed.version.trim();
+    return version ? version : null;
+  } catch {
+    return null;
+  }
 }
 
 async function main(): Promise<void> {
