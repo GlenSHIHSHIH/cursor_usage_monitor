@@ -1,0 +1,114 @@
+name: Release & Publish
+
+"on":
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag to release, e.g. v0.2.0; defaults to v<package.json version>"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve and verify version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [[ -z "${PKG_VERSION}" ]]; then
+            echo "::error::package.json version is empty"
+            exit 1
+          fi
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            RELEASE_TAG="${REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            RELEASE_TAG="${INPUT_TAG}"
+          else
+            RELEASE_TAG="v${PKG_VERSION}"
+          fi
+          if [[ "${RELEASE_TAG}" != "v${PKG_VERSION}" ]]; then
+            echo "::error::Tag ${RELEASE_TAG} does not match package.json version v${PKG_VERSION}"
+            exit 1
+          fi
+          {
+            echo "PKG_VERSION=${PKG_VERSION}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+          } >> "${GITHUB_ENV}"
+          echo "Release tag ${RELEASE_TAG} matches package.json ${PKG_VERSION}"
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Package VSIX
+        run: npm run package:vsix -- --no-bump
+
+      - name: Build macOS menu bar app
+        run: npm run build:menubar
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          vsix="cursor-usage-monitor-${PKG_VERSION}.vsix"
+          zip="dist-app/Cursor-Usage-Monitor-macOS.zip"
+          if [[ ! -f "${vsix}" ]]; then
+            echo "::error::Missing ${vsix}"
+            exit 1
+          fi
+          if [[ ! -f "${zip}" ]]; then
+            echo "::error::Missing ${zip}"
+            exit 1
+          fi
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${vsix}" "${zip}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${vsix}" "${zip}" --title "${RELEASE_TAG}" --generate-notes
+          fi
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OVSX_PAT:-}" ]]; then
+            echo "::error::OVSX_PAT is not set. Create a token at https://open-vsx.org/user-settings/tokens then run: gh secret set OVSX_PAT --repo GlenSHIHSHIH/cursor_usage_monitor"
+            exit 1
+          fi
+          npx --yes ovsx publish "cursor-usage-monitor-${PKG_VERSION}.vsix"

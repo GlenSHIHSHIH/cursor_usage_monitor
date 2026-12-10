@@ -13,6 +13,7 @@ docs
 
 # build files
 cursor-usage-monitor-0.1.0.vsix
+cursor-usage-monitor*
 
 # VS Code reads these beside package.json; canonical copies live in locales/nls/.
 /package.nls.json
