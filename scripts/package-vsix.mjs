@@ -134,7 +134,7 @@ try {
   if (!noBump) {
     bumpVersions();
   }
-  const result = spawnSync(vsceBin, ["package", "--allow-missing-repository"], {
+  const result = spawnSync(vsceBin, ["package", "--allow-missing-repository", "--no-rewrite-relative-links"], {
     cwd: root,
     stdio: "inherit",
   });
