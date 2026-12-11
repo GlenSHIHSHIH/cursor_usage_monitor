@@ -15,7 +15,6 @@ import type { DisplayCurrency, Money, UsageSnapshot } from "../../core/types";
 interface TooltipCopy {
   readonly stale: string;
   readonly spend: string;
-  readonly billingCycle: string;
   readonly grokReset: string;
   readonly modelTokens: string;
   readonly synced: string;
@@ -29,7 +28,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   "zh-TW": {
     stale: "資料可能過期",
     spend: "花費",
-    billingCycle: "計費週期",
     grokReset: "Grok 重置",
     modelTokens: "模型 Token",
     synced: "同步",
@@ -41,7 +39,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   "zh-CN": {
     stale: "数据可能过期",
     spend: "花费",
-    billingCycle: "计费周期",
     grokReset: "Grok 重置",
     modelTokens: "模型 Token",
     synced: "同步",
@@ -53,7 +50,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   en: {
     stale: "Data may be stale",
     spend: "Spend",
-    billingCycle: "Billing cycle",
     grokReset: "Grok reset",
     modelTokens: "Model tokens",
     synced: "Synced",
@@ -65,7 +61,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   ja: {
     stale: "データが古い可能性があります",
     spend: "利用額",
-    billingCycle: "請求サイクル",
     grokReset: "Grok リセット",
     modelTokens: "モデル Token",
     synced: "同期",
@@ -77,7 +72,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   ko: {
     stale: "데이터가 오래되었을 수 있음",
     spend: "사용 금액",
-    billingCycle: "결제 주기",
     grokReset: "Grok 재설정",
     modelTokens: "모델 Token",
     synced: "동기화",
@@ -89,7 +83,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   es: {
     stale: "Los datos pueden estar desactualizados",
     spend: "Gasto",
-    billingCycle: "Ciclo de facturación",
     grokReset: "Reinicio de Grok",
     modelTokens: "Tokens de modelo",
     synced: "Sincronizado",
@@ -101,7 +94,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   fr: {
     stale: "Les données sont peut-être obsolètes",
     spend: "Dépenses",
-    billingCycle: "Cycle de facturation",
     grokReset: "Réinit. Grok",
     modelTokens: "Tokens par modèle",
     synced: "Synchronisé",
@@ -113,7 +105,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   de: {
     stale: "Daten sind möglicherweise veraltet",
     spend: "Ausgaben",
-    billingCycle: "Abrechnungszeitraum",
     grokReset: "Grok-Reset",
     modelTokens: "Modell-Token",
     synced: "Synchronisiert",
@@ -125,7 +116,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   "pt-BR": {
     stale: "Os dados podem estar desatualizados",
     spend: "Gasto",
-    billingCycle: "Ciclo de cobrança",
     grokReset: "Redefinição do Grok",
     modelTokens: "Tokens por modelo",
     synced: "Sincronizado",
@@ -137,7 +127,6 @@ const TOOLTIP_COPY: Readonly<Record<ResolvedLanguage, TooltipCopy>> = {
   ru: {
     stale: "Данные могут быть устаревшими",
     spend: "Расход",
-    billingCycle: "Расчётный период",
     grokReset: "Сброс Grok",
     modelTokens: "Токены моделей",
     synced: "Синхр.",
@@ -161,15 +150,11 @@ export function formatTooltip(
   const lines: string[] = [];
   if (snapshot.stale) lines.push(copy.stale);
   lines.push(formatPlanBadge(snapshot, language, { currency, rate }));
-  lines.push(
-    [
-      `C ${formatWholePercent(snapshot.pools.cursorModels.percentUsed)}`,
-      `O ${formatWholePercent(snapshot.pools.otherModels.percentUsed)}`,
-      snapshot.grokWeekly ? `G ${formatGrokPercent(snapshot.grokWeekly.percentUsed)}` : null,
-    ]
-      .filter((part): part is string => Boolean(part))
-      .join(" · "),
-  );
+  lines.push(`Cursor Models ${formatWholePercent(snapshot.pools.cursorModels.percentUsed)}`);
+  lines.push(`Other Models ${formatWholePercent(snapshot.pools.otherModels.percentUsed)}`);
+  if (snapshot.grokWeekly) {
+    lines.push(`Grok Bot ${formatGrokPercent(snapshot.grokWeekly.percentUsed)}`);
+  }
   const period = selectPeriodSpend(snapshot);
   const spend = money(period.cents == null ? null : { cents: period.cents, currency: "USD" });
   const limit = money(snapshot.pools.overall.limit);
@@ -178,7 +163,6 @@ export function formatTooltip(
   }
   appendOnDemand(lines, snapshot, copy, currency, rate);
   appendCredits(lines, snapshot, copy, currency, rate);
-  lines.push(`${copy.billingCycle} ${formatCountdown(now, snapshot.cycle.resetAt, language)}`);
   if (snapshot.grokWeekly) {
     lines.push(`${copy.grokReset} ${formatCountdown(now, snapshot.grokWeekly.resetsAt, language)}`);
   }

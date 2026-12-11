@@ -2,7 +2,7 @@
   "name": "cursor-usage-monitor",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "publisher": "GlenShih",
   "license": "MIT",
@@ -139,19 +139,37 @@
         },
         "cursorUsageMonitor.themeAccent": {
           "type": "string",
-          "enum": ["host", "blue", "emerald", "amber", "purple", "cyan", "rose"],
+          "enum": [
+            "host",
+            "blue",
+            "emerald",
+            "amber",
+            "purple",
+            "cyan",
+            "rose"
+          ],
           "default": "host",
           "description": "%config.themeAccent.description%"
         },
         "cursorUsageMonitor.fontScale": {
           "type": "string",
-          "enum": ["sm", "md", "lg", "xl"],
+          "enum": [
+            "sm",
+            "md",
+            "lg",
+            "xl"
+          ],
           "default": "md",
           "description": "%config.fontScale.description%"
         },
         "cursorUsageMonitor.layoutPreset": {
           "type": "string",
-          "enum": ["compact", "standard", "full", "custom"],
+          "enum": [
+            "compact",
+            "standard",
+            "full",
+            "custom"
+          ],
           "default": "standard",
           "description": "%config.layoutPreset.description%"
         }
