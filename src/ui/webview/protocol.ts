@@ -69,6 +69,7 @@ export type WebviewToExtensionMessage =
   | { readonly type: "scanLocalSessions" }
   | { readonly type: "deleteLocalSessions"; readonly ids: readonly string[] }
   | { readonly type: "checkUpdates"; readonly force?: boolean }
+  | { readonly type: "installUpdate" }
   | { readonly type: "openExternalUrl"; readonly url: string };
 
 export type ExtensionMessagesAreSecretFree = AssertSecretFree<ExtensionToWebviewMessage>;

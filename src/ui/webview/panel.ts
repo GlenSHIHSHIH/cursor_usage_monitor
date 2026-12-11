@@ -38,6 +38,7 @@ export interface DashboardHandlers {
   scanLocalSessions(): Promise<void>;
   deleteLocalSessions(ids: readonly string[]): Promise<void>;
   checkUpdates(force: boolean): Promise<void>;
+  installUpdate(): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
 }
 
@@ -330,6 +331,9 @@ export class DashboardView implements IDashboardView, vscode.WebviewViewProvider
       case "checkUpdates":
         await this.handlers.checkUpdates(message.force === true);
         return;
+      case "installUpdate":
+        await this.handlers.installUpdate();
+        return;
       case "openExternalUrl":
         await this.handlers.openExternalUrl(message.url);
         return;
@@ -433,6 +437,7 @@ function normalizeCommand(value: unknown): WebviewToExtensionMessage | null {
     case "signOutBrowserAuth":
     case "updateExchangeRates":
     case "scanLocalSessions":
+    case "installUpdate":
       return { type: value.type };
     case "updateConfig":
       return isRecord(value.config) ? { type: "updateConfig", config: value.config as ExtensionConfigUpdate } : null;

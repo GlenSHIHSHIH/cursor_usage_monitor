@@ -399,13 +399,15 @@ export interface DeleteSessionsResult {
   readonly freedBytes: number;
 }
 
-export type VersionUpdateStatus = "idle" | "checking" | "up_to_date" | "update_available" | "error";
+export type VersionUpdateStatus = "idle" | "checking" | "up_to_date" | "update_available" | "installing" | "installed" | "error";
 
 export interface VersionUpdateState {
   readonly currentVersion: string;
   readonly latestVersion: string | null;
   readonly updateAvailable: boolean;
   readonly releaseUrl: string;
+  /** Open-VSX VSIX 下載位址。僅接受 open-vsx.org 的 https URL，否則為 null。 */
+  readonly downloadUrl: string | null;
   readonly checkedAt: IsoDateTime | null;
   readonly status: VersionUpdateStatus;
 }

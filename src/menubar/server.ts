@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,7 +44,7 @@ import {
   type VersionUpdateState,
 } from "../core/types";
 import { UsageService } from "../core/usage-service";
-import { isAllowedExternalUrl, VersionCheckService } from "../core/version-check";
+import { downloadFileToTemp, isAllowedDownloadUrl, isAllowedExternalUrl, VersionCheckService } from "../core/version-check";
 import type {
   ExtensionConfigUpdate,
   ExtensionToWebviewMessage,
@@ -200,6 +201,7 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   let latestSessions: LocalSessionsSnapshot | null = null;
   let latestSessionsLoading: boolean | null = null;
   let latestVersion: VersionUpdateState | null = null;
+  let installingUpdate = false;
   const stats = new StatsService({
     auth,
     connect,
@@ -486,6 +488,9 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
       case "checkUpdates":
         await publishVersion(message.force === true);
         return;
+      case "installUpdate":
+        await installMenuBarUpdate();
+        return;
       case "openExternalUrl":
         await openAllowedUrl(message.url);
         return;
@@ -564,6 +569,45 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     const state = await versionCheck.checkForUpdates(currentVersion, force);
     latestVersion = state;
     broadcast({ type: "versionUpdate", state });
+  }
+
+  async function installMenuBarUpdate(): Promise<void> {
+    if (installingUpdate) return;
+    installingUpdate = true;
+    let state = latestVersion;
+    let downloaded: string | null = null;
+    try {
+      if (!state) {
+        state = await versionCheck.checkForUpdates(currentVersion, false);
+        latestVersion = state;
+      }
+      const zipUrl = state.latestVersion ? macOsReleaseZipUrl(state.latestVersion) : null;
+      if (!state.updateAvailable || !zipUrl || !isAllowedDownloadUrl(zipUrl)) {
+        await openAllowedUrl(state.releaseUrl);
+        return;
+      }
+      const installing: VersionUpdateState = { ...state, status: "installing" };
+      latestVersion = installing;
+      broadcast({ type: "versionUpdate", state: installing });
+      downloaded = await downloadFileToTemp(zipUrl, `Cursor-Usage-Monitor-v${state.latestVersion}.zip`, { requireZip: true });
+      const destDir = path.join(homedir(), "Downloads");
+      await mkdir(destDir, { recursive: true });
+      const destPath = path.join(destDir, `Cursor-Usage-Monitor-v${state.latestVersion}.zip`);
+      await copyFile(downloaded, destPath);
+      await execFileAsync("open", ["-R", destPath]);
+      const installed: VersionUpdateState = { ...state, status: "installed", updateAvailable: false };
+      latestVersion = installed;
+      broadcast({ type: "versionUpdate", state: installed });
+    } catch {
+      if (state) {
+        latestVersion = state;
+        broadcast({ type: "versionUpdate", state });
+        await openAllowedUrl(state.releaseUrl);
+      }
+    } finally {
+      installingUpdate = false;
+      if (downloaded) await rm(path.dirname(downloaded), { recursive: true, force: true });
+    }
   }
 
   async function openAllowedUrl(url: string): Promise<void> {
@@ -770,6 +814,11 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     token,
     close,
   };
+}
+
+function macOsReleaseZipUrl(version: string): string | null {
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) return null;
+  return `https://github.com/GlenSHIHSHIH/cursor_usage_monitor/releases/download/v${version}/Cursor-Usage-Monitor-macOS.zip`;
 }
 
 async function openSystemBrowser(url: string): Promise<void> {
@@ -1010,6 +1059,7 @@ function normalizeCommand(value: unknown): WebviewToExtensionMessage | null {
     case "signOutBrowserAuth":
     case "updateExchangeRates":
     case "scanLocalSessions":
+    case "installUpdate":
       return { type: value.type };
     case "updateConfig":
       return isRecord(value.config) ? { type: "updateConfig", config: value.config as ExtensionConfigUpdate } : null;

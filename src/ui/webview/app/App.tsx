@@ -213,8 +213,9 @@ export function App({ vscode }: { vscode: VsCodeApi }) {
             <button
               class="capsule update-capsule"
               type="button"
-              aria-label={`${text.openRelease} v${versionUpdate.latestVersion}`}
-              onClick={() => vscode.postMessage({ type: "openExternalUrl", url: versionUpdate.releaseUrl })}
+              disabled={versionUpdate.status === "installing"}
+              aria-label={fillTemplate(text.updateToVersion, { version: versionUpdate.latestVersion })}
+              onClick={() => vscode.postMessage({ type: "installUpdate" })}
             >
               ↓ v{versionUpdate.latestVersion}
             </button>
@@ -1079,23 +1080,30 @@ function MonthlyCard({
   );
 }
 
+function isZeroFreeCall(event: UsageCallEvent): boolean {
+  return event.totalTokens === 0 && (event.cost == null || event.cost.cents === 0);
+}
+
 function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | null; text: Copy; formatAmount: FormatAmount }) {
   const events = snapshot?.callEvents?.events ?? EMPTY_EVENTS;
   const failed = snapshot != null && snapshot.callEvents == null;
   const [mode, setMode] = useState<CallMode>("steps");
   const [conversationId, setConversationId] = useState(ALL_FILTER);
   const [modelName, setModelName] = useState(ALL_FILTER);
+  const [hideZeroCalls, setHideZeroCalls] = useState(true);
+  const hiddenZeroCount = events.filter(isZeroFreeCall).length;
+  const visibleEvents = hideZeroCalls ? events.filter((event) => !isZeroFreeCall(event)) : events;
 
   useEffect(() => {
-    if (conversationId !== ALL_FILTER && !events.some((event) => conversationKey(event) === conversationId)) {
+    if (conversationId !== ALL_FILTER && !visibleEvents.some((event) => conversationKey(event) === conversationId)) {
       setConversationId(ALL_FILTER);
     }
-    if (modelName !== ALL_FILTER && !events.some((event) => event.model === modelName)) {
+    if (modelName !== ALL_FILTER && !visibleEvents.some((event) => event.model === modelName)) {
       setModelName(ALL_FILTER);
     }
-  }, [events, conversationId, modelName]);
+  }, [visibleEvents, conversationId, modelName]);
 
-  const filtered = events.filter((event) => {
+  const filtered = visibleEvents.filter((event) => {
     if (conversationId !== ALL_FILTER && conversationKey(event) !== conversationId) return false;
     if (modelName !== ALL_FILTER && event.model !== modelName) return false;
     return true;
@@ -1128,7 +1136,7 @@ function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | 
               onChange={(event) => setConversationId((event.currentTarget as HTMLSelectElement).value)}
             >
               <option value={ALL_FILTER}>{text.allConversations}</option>
-              {conversationChoices(events).map((item) => (
+              {conversationChoices(visibleEvents).map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.id === NO_CONVERSATION ? text.noConversation : item.id.slice(0, 8)} ({item.count})
                 </option>
@@ -1140,10 +1148,18 @@ function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | 
               onChange={(event) => setModelName((event.currentTarget as HTMLSelectElement).value)}
             >
               <option value={ALL_FILTER}>{text.allModels}</option>
-              {modelChoices(events).map((name) => (
+              {modelChoices(visibleEvents).map((name) => (
                 <option key={name} value={name}>{name}</option>
               ))}
             </select>
+            <label class="check-line">
+              <input
+                type="checkbox"
+                checked={hideZeroCalls}
+                onChange={(event) => setHideZeroCalls((event.currentTarget as HTMLInputElement).checked)}
+              />
+              <span>{text.hideZeroCalls}{hiddenZeroCount > 0 ? ` (${hiddenZeroCount})` : ""}</span>
+            </label>
           </div>
         </div>
         <CallSummary summary={summary} text={text} formatAmount={formatAmount} />
@@ -1377,6 +1393,8 @@ function LanguageSelect({ vscode, language, text }: { vscode: VsCodeApi; languag
 function versionStatusText(state: VersionUpdateState | null, text: Copy): string {
   if (!state || state.status === "idle") return text.versionIdle;
   if (state.status === "checking") return text.versionChecking;
+  if (state.status === "installing") return text.updatingVersion;
+  if (state.status === "installed") return text.versionInstalled;
   if (state.status === "error") return text.versionError;
   if (state.updateAvailable) {
     return state.latestVersion ? `${text.versionAvailable} · v${state.latestVersion}` : text.versionAvailable;
@@ -1500,9 +1518,15 @@ function GeneralPanel({
           >
             {versionUpdate?.status === "checking" ? text.versionChecking : text.checkUpdates}
           </button>
-          {versionUpdate?.updateAvailable ? (
-            <button type="button" onClick={() => vscode.postMessage({ type: "openExternalUrl", url: versionUpdate.releaseUrl })}>
-              {text.openRelease}
+          {versionUpdate?.updateAvailable && versionUpdate.latestVersion ? (
+            <button
+              type="button"
+              disabled={versionUpdate.status === "installing"}
+              onClick={() => vscode.postMessage({ type: "installUpdate" })}
+            >
+              {versionUpdate.status === "installing"
+                ? text.updatingVersion
+                : fillTemplate(text.updateToVersion, { version: versionUpdate.latestVersion })}
             </button>
           ) : null}
         </div>

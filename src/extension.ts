@@ -1,3 +1,5 @@
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import * as vscode from "vscode";
 import { AuthProvider } from "./auth/auth-provider";
 import { CursorBrowserLoginClient } from "./auth/browser-login";
@@ -19,9 +21,9 @@ import { UsagePoller } from "./core/poller";
 import { redactSecrets } from "./core/redact";
 import { StatsService } from "./core/stats-service";
 import { highestThreshold } from "./core/thresholds";
-import { ErrorCode, UsageMonitorError, type ExchangeRateState, type ExtensionConfig, type UsageSnapshot } from "./core/types";
+import { ErrorCode, UsageMonitorError, type ExchangeRateState, type ExtensionConfig, type UsageSnapshot, type VersionUpdateState } from "./core/types";
 import { UsageService } from "./core/usage-service";
-import { isAllowedExternalUrl, VersionCheckService } from "./core/version-check";
+import { downloadFileToTemp, isAllowedExternalUrl, VersionCheckService } from "./core/version-check";
 import { StatusBarView } from "./ui/statusBar/status-bar";
 import { DashboardView } from "./ui/webview/panel";
 import type { ExtensionConfigUpdate } from "./ui/webview/protocol";
@@ -63,6 +65,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     getCurrentCycle: () => current?.cycle ?? null,
   });
   const versionCheck = new VersionCheckService();
+  let latestUpdate: VersionUpdateState | null = null;
+  let installingUpdate = false;
 
   const dashboard = new DashboardView(context.extensionUri, {
     refresh: async () => {
@@ -80,6 +84,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ready: () => {
       publishState();
       void versionCheck.checkForUpdates(readPackageVersion(context), false).then((state) => {
+        latestUpdate = state;
         dashboard.renderVersionUpdate(state);
       });
     },
@@ -88,6 +93,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     scanLocalSessions: () => scanLocalSessions(),
     deleteLocalSessions: (ids) => deleteLocalSessions(ids),
     checkUpdates: (force) => checkUpdates(force),
+    installUpdate: () => installUpdate(),
     openExternalUrl: (url) => openExternalUrl(url),
   });
 
@@ -380,7 +386,55 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   async function checkUpdates(force: boolean): Promise<void> {
     const state = await versionCheck.checkForUpdates(readPackageVersion(context), force);
+    latestUpdate = state;
     dashboard.renderVersionUpdate(state);
+  }
+
+  async function installUpdate(): Promise<void> {
+    if (installingUpdate) return;
+    installingUpdate = true;
+    let vsixPath: string | null = null;
+    let state = latestUpdate;
+    try {
+      if (!state) {
+        state = await versionCheck.checkForUpdates(readPackageVersion(context), false);
+        latestUpdate = state;
+      }
+      if (!state.updateAvailable || !state.downloadUrl || !state.latestVersion) {
+        if (state.releaseUrl) await openExternalUrl(state.releaseUrl);
+        return;
+      }
+      const installing: VersionUpdateState = { ...state, status: "installing" };
+      latestUpdate = installing;
+      dashboard.renderVersionUpdate(installing);
+      vsixPath = await downloadFileToTemp(state.downloadUrl, `cursor-usage-monitor-${state.latestVersion}.vsix`, { requireZip: true });
+      await vscode.commands.executeCommand("workbench.extensions.installExtension", vscode.Uri.file(vsixPath));
+      const installed: VersionUpdateState = { ...state, status: "installed", updateAvailable: false };
+      latestUpdate = installed;
+      dashboard.renderVersionUpdate(installed);
+      const reloadLabel = activeLanguage().startsWith("zh") ? "立即重新載入" : "Reload Window";
+      const installedMessage = activeLanguage().startsWith("zh")
+        ? "更新已安裝，請重新載入視窗。"
+        : "Update installed. Reload the window to finish.";
+      const choice = await vscode.window.showInformationMessage(installedMessage, reloadLabel);
+      if (choice === reloadLabel) await vscode.commands.executeCommand("workbench.action.reloadWindow");
+    } catch (error) {
+      if (state) {
+        const failed: VersionUpdateState = { ...state, status: "error" };
+        latestUpdate = failed;
+        dashboard.renderVersionUpdate(failed);
+      }
+      const message = error instanceof Error ? error.message : "Unable to install the update.";
+      log(message);
+      const openLabel = activeLanguage().startsWith("zh") ? "開啟發行頁面" : "Open release page";
+      const choice = state?.releaseUrl
+        ? await vscode.window.showErrorMessage(message, openLabel)
+        : await vscode.window.showErrorMessage(message);
+      if (choice === openLabel && state?.releaseUrl) await openExternalUrl(state.releaseUrl);
+    } finally {
+      installingUpdate = false;
+      if (vsixPath) await rm(path.dirname(vsixPath), { recursive: true, force: true });
+    }
   }
 
   async function openExternalUrl(url: string): Promise<void> {
