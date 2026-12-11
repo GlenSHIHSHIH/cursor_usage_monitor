@@ -35,5 +35,3 @@ state.json
 node-path.txt
 tmp/
 *.tmp
-upload
-.vscodeignore
