@@ -15,6 +15,7 @@ const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const;
 const ALLOWED_EXTERNAL_HOSTS = new Set(["open-vsx.org", "github.com", "ko-fi.com", "cursor.com"]);
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "open-vsx.org",
+  "openvsx.eclipsecontent.org", // Open VSX file CDN reached by redirect
   "github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
