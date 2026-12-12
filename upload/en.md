@@ -8,15 +8,15 @@ Monitor your official **Cursor** plan quotas, on-demand spending, Grok weekly al
 
 Inside the editor: dashboard on the side, status-bar pill, and a hover breakdown of model spend.
 
-![Usage dashboard and status bar inside the editor](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/editor-statusbar.jpg)
+![Usage dashboard and status bar inside the editor](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/en/editor-statusbar.jpg)
 
 Live quotas: Cursor Models, Other Models, Grok Bot, and current-period spend.
 
-![Live quota pools](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/live-quota.png)
+![Live quota pools](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/en/live-quota.png)
 
 Call details: per-request tokens, cache hit rate, and cost.
 
-![Per-request call details](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/call-details.png)
+![Per-request call details](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/en/call-details.png)
 
 ## Highlights
 
