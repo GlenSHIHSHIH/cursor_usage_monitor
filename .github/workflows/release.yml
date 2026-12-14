@@ -104,6 +104,11 @@ jobs:
           fi
 
       - name: Publish to Open VSX
+        env:
+          OVSX_REGISTRATION_CODE: ${{ secrets.OVSX_REGISTRATION_CODE }}
         run: |
           set -euo pipefail
+          if [[ -z "${OVSX_REGISTRATION_CODE:-}" ]]; then
+            unset OVSX_REGISTRATION_CODE
+          fi
           npx --yes ovsx@latest publish --trusted-publishing "cursor-usage-monitor-${PKG_VERSION}.vsix"
