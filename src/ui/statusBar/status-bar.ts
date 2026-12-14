@@ -3,7 +3,7 @@ import { resolveEffectiveRate } from "../../core/exchange-rate";
 import { formatStatusCapsule, resolveLanguage, type ResolvedLanguage } from "../../core/format";
 import { CommandId, type IStatusBarView } from "../../core/contracts";
 import type { DisplayCurrency, DisplayLanguage, ExchangeRateState, ExtensionConfig, ThresholdLevel, UsageSnapshot } from "../../core/types";
-import { formatTooltip } from "./tooltip";
+import { formatTooltipMarkdown } from "./tooltip";
 
 interface StatusBarProblemCopy {
   readonly signedOutText: string;
@@ -116,10 +116,13 @@ export class StatusBarView implements IStatusBarView {
       return;
     }
     this.item.text = `$(graph) ${formatStatusCapsule(snapshot)}`;
-    this.item.tooltip = formatTooltip(snapshot, this.language, this.now(), {
+    const md = new vscode.MarkdownString(formatTooltipMarkdown(snapshot, this.language, this.now(), {
       currency: this.currency,
       rate: this.rate,
-    });
+    }).markdown);
+    md.isTrusted = true;
+    md.supportHtml = true;
+    this.item.tooltip = md;
     this.applyLevel(level);
     if (this.visible) {
       this.item.show();

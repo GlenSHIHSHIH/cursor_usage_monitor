@@ -2,7 +2,7 @@
   "name": "cursor-usage-monitor",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "publisher": "GlenShih",
   "license": "MIT",
@@ -201,20 +201,6 @@
       }
     ],
     "menus": {
-      "editor/title": [
-        {
-          "command": "cursorUsageMonitor.openDashboard",
-          "when": "true",
-          "group": "navigation@1"
-        }
-      ],
-      "editor/title/run": [
-        {
-          "command": "cursorUsageMonitor.openDashboard",
-          "when": "true",
-          "group": "navigation@1"
-        }
-      ],
       "view/title": [
         {
           "command": "cursorUsageMonitor.openDashboard",

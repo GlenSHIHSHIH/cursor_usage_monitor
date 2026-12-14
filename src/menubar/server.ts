@@ -20,8 +20,8 @@ import type { AuthDiagnosis, IBrowserAuthStore, IBrowserLoginClient } from "../a
 import { SnapshotCache } from "../core/cache";
 import { isDisplayCurrency, isDisplayLanguage, isFontScale, isLayoutPreset, isThemeAccent, sanitizeExtensionConfig, structureForPreset } from "../core/config";
 import type { ILocalSessionService, IVersionCheckService } from "../core/contracts";
-import { ExchangeRateService } from "../core/exchange-rate";
-import { formatStatusCapsule, resolveLanguage, type ResolvedLanguage } from "../core/format";
+import { ExchangeRateService, resolveEffectiveRate } from "../core/exchange-rate";
+import { formatStatusCapsule, resolveLanguage, type MoneyFormatOptions, type ResolvedLanguage } from "../core/format";
 import { LocalSessionService } from "../core/local-sessions";
 import { SnapshotMerger } from "../core/merge-snapshot";
 import { UsagePoller } from "../core/poller";
@@ -45,6 +45,7 @@ import {
 } from "../core/types";
 import { UsageService } from "../core/usage-service";
 import { downloadFileToTemp, isAllowedDownloadUrl, isAllowedExternalUrl, VersionCheckService } from "../core/version-check";
+import { buildTooltipChartData, formatTooltip, type TooltipModelBarItem } from "../ui/statusBar/tooltip";
 import type {
   ExtensionConfigUpdate,
   ExtensionToWebviewMessage,
@@ -52,14 +53,66 @@ import type {
 } from "../ui/webview/protocol";
 import { FileStateStore } from "./state-store";
 
+function buildHudSummary(
+  snapshot: UsageSnapshot,
+  language: ResolvedLanguage,
+  now: Date,
+  display: MoneyFormatOptions,
+): MenuBarHudSummary {
+  const chart = buildTooltipChartData(snapshot, language, now, display);
+  return {
+    plan: snapshot.plan.name ?? undefined,
+    spendText: chart.spendValue ?? undefined,
+    metrics: chart.pools.map((pool) => ({
+      label: pool.label,
+      percent: pool.percent != null && Number.isFinite(pool.percent) ? pool.percent : null,
+      level: pool.level,
+      pacingPercent: pool.pacingPercent,
+      resetText: pool.resetText,
+    })),
+    planBadge: chart.planBadge,
+    syncedText: chart.syncedText,
+    staleText: chart.staleText,
+    spendLabel: chart.spendLabel,
+    spendSubtext: chart.spendSubtext,
+    extraTags: chart.extraTags,
+    modelsTitle: chart.modelsTitle,
+    models: chart.models,
+  };
+}
+
 const MAX_COMMAND_BODY_BYTES = 64 * 1024;
 const SSE_KEEPALIVE_MS = 25_000;
 const execFileAsync = promisify(execFile);
+
+export interface MenuBarHudMetric {
+  readonly label: string;
+  readonly percent: number | null;
+  readonly level: ThresholdLevel;
+  readonly pacingPercent: number | null;
+  readonly resetText: string | null;
+}
+
+export interface MenuBarHudSummary {
+  readonly plan?: string;
+  readonly spendText?: string;
+  readonly metrics: readonly MenuBarHudMetric[];
+  readonly planBadge: string;
+  readonly syncedText: string;
+  readonly staleText: string | null;
+  readonly spendLabel: string;
+  readonly spendSubtext: string | null;
+  readonly extraTags: readonly string[];
+  readonly modelsTitle: string;
+  readonly models: readonly TooltipModelBarItem[];
+}
 
 export interface MenuBarStatusResponse {
   readonly title: string;
   readonly level: ThresholdLevel;
   readonly language: ResolvedLanguage;
+  readonly tooltip?: string;
+  readonly hud?: MenuBarHudSummary;
 }
 
 interface MenuBarServerMessages {
@@ -627,10 +680,16 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   function buildStatus(): MenuBarStatusResponse {
     const language = activeLanguage();
     if (current) {
+      const resolvedRate = resolveEffectiveRate(config.currency, exchangeRates.getState());
+      const now = new Date();
+      const display = { currency: config.currency, rate: resolvedRate.rate };
+      const tooltip = formatTooltip(current, language, now, display);
       return {
         title: formatStatusCapsule(current),
         level: highestThreshold(current),
         language,
+        tooltip,
+        hud: buildHudSummary(current, language, now, display),
       };
     }
     if (!initialRoundCompleted && !latestError) {

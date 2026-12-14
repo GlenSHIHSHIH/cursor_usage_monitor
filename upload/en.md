@@ -30,7 +30,7 @@ Call details: per-request tokens, cache hit rate, and cost.
 - **Quick Access Anywhere**:
   - Bottom **Status Bar** pill indicator (toggleable via `cursorUsageMonitor.showStatusBar`)
   - Keyboard shortcut: `Cmd+Option+U` (macOS) / `Ctrl+Alt+U` (Windows/Linux)
-  - **Editor Title** action button & **Activity Bar** sidebar dashboard
+  - **Activity Bar** sidebar dashboard
 
 ## Privacy & Security
 
