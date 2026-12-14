@@ -8,15 +8,15 @@
 
 編輯器內：左側儀表板、底部狀態列，滑過可看模型花費。
 
-![編輯器內的用量面板與狀態列](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/editor-statusbar.jpg)
+![編輯器內的用量面板與狀態列](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/en/editor-statusbar.jpg)
 
 即時監控：Cursor Models、Other Models、Grok Bot 與本期花費。
 
-![即時監控](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/live-quota.png)
+![即時監控](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/en/live-quota.png)
 
 呼叫明細：逐筆 Token、快取命中率與費用。
 
-![呼叫明細](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/call-details.png)
+![呼叫明細](https://raw.githubusercontent.com/GlenSHIHSHIH/cursor_usage_monitor/main/media/screenshots/en/call-details.png)
 
 ## 核心功能亮點
 
