@@ -13,6 +13,7 @@ name: Release & Publish
 
 permissions:
   contents: write
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -103,12 +104,6 @@ jobs:
           fi
 
       - name: Publish to Open VSX
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           set -euo pipefail
-          if [[ -z "${OVSX_PAT:-}" ]]; then
-            echo "::error::OVSX_PAT is not set. Create a token at https://open-vsx.org/user-settings/tokens then run: gh secret set OVSX_PAT --repo GlenSHIHSHIH/cursor_usage_monitor"
-            exit 1
-          fi
-          npx --yes ovsx publish "cursor-usage-monitor-${PKG_VERSION}.vsix"
+          npx --yes ovsx@latest publish --trusted-publishing "cursor-usage-monitor-${PKG_VERSION}.vsix"
