@@ -2,7 +2,7 @@
   "name": "cursor-usage-monitor",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "private": true,
   "publisher": "GlenShih",
   "license": "MIT",
@@ -10,7 +10,7 @@
     "type": "git",
     "url": "https://github.com/GlenSHIHSHIH/cursor_usage_monitor.git"
   },
-  "homepage": "https://glenshihshih.github.io/cursor_usage_monitor/",
+  "homepage": "https://blog.kkkmolab.com/",
   "icon": "media/icon.png",
   "galleryBanner": {
     "color": "#14151a",
