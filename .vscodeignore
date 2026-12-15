@@ -32,3 +32,5 @@ upload/**
 .serena/**
 locales/**
 scripts/**
+site
+site/**

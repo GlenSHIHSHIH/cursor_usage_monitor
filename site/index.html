@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#14151a">
+  <title>Cursor Usage Monitor — Quota, Token &amp; Spending Tracker</title>
+  <meta name="description" content="Monitor Cursor plan quotas, on-demand spending, Grok weekly allowance, and per-model API token usage inside Cursor IDE &amp; macOS Menu Bar.">
+  <link rel="icon" type="image/png" href="./icon.png">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #14151a;
+      --bg-glow: radial-gradient(900px 420px at 50% -120px, rgba(59, 130, 246, 0.16), transparent 70%);
+      --surface: #1b1d25;
+      --surface-elevated: #222531;
+      --border: #323747;
+      --border-strong: #495067;
+      --text: #f3f5fa;
+      --text-muted: #b5bccd;
+      --accent: #60a5fa;
+      --accent-btn: #2563eb;
+      --accent-btn-hover: #1d4ed8;
+      --accent-btn-text: #ffffff;
+      --success: #34d399;
+      --success-bg: rgba(16, 185, 129, 0.14);
+      --code-bg: #101218;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f5f7fb;
+      --bg-glow: radial-gradient(900px 420px at 50% -120px, rgba(37, 99, 235, 0.10), transparent 70%);
+      --surface: #ffffff;
+      --surface-elevated: #eef2f8;
+      --border: #cbd3e1;
+      --border-strong: #94a0b8;
+      --text: #14151a;
+      --text-muted: #454e63;
+      --accent: #1d4ed8;
+      --accent-btn: #1d4ed8;
+      --accent-btn-hover: #1e40af;
+      --accent-btn-text: #ffffff;
+      --success: #047857;
+      --success-bg: rgba(4, 120, 87, 0.10);
+      --code-bg: #edf1f7;
+      --shadow: 0 10px 28px rgba(20, 21, 26, 0.08);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      background-color: var(--bg);
+      background-image: var(--bg-glow);
+      background-repeat: no-repeat;
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-underline-offset: 3px;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background-color: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.14em 0.42em;
+      word-break: break-word;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Top Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background-color: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 64px;
+      flex-wrap: wrap;
+      padding: 10px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand img {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: block;
+    }
+
+    .header-nav {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 0.92rem;
+      font-weight: 500;
+    }
+
+    .nav-links a:hover {
+      color: var(--text);
+    }
+
+    .controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .toggle-btn {
+      appearance: none;
+      background-color: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .toggle-btn:hover {
+      background-color: var(--surface-elevated);
+      border-color: var(--accent);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 40px;
+      text-align: center;
+    }
+
+    .hero-logo {
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow);
+      margin: 0 auto 20px;
+      display: block;
+    }
+
+    .badge-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-bottom: 16px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background-color: var(--surface);
+      color: var(--text-muted);
+    }
+
+    .pill-verified {
+      color: var(--success);
+      background-color: var(--success-bg);
+      border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2rem, 4.4vw, 3rem);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+    }
+
+    .subtitle {
+      margin: 0 auto 28px;
+      max-width: 720px;
+      font-size: clamp(1.02rem, 1.8vw, 1.2rem);
+      color: var(--text-muted);
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 20px;
+      border-radius: var(--radius-sm);
+      font-size: 0.96rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:hover {
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background-color: var(--accent-btn);
+      color: var(--accent-btn-text);
+      border-color: var(--accent-btn);
+    }
+
+    .btn-primary:hover {
+      background-color: var(--accent-btn-hover);
+      border-color: var(--accent-btn-hover);
+    }
+
+    .btn-secondary {
+      background-color: var(--surface);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover {
+      background-color: var(--surface-elevated);
+      border-color: var(--accent);
+    }
+
+    /* Sections */
+    section {
+      padding: 28px 0;
+    }
+
+    .section-head {
+      margin-bottom: 20px;
+    }
+
+    .section-head h2 {
+      margin: 0 0 6px;
+      font-size: 1.5rem;
+      letter-spacing: -0.015em;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--text-muted);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.08rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .card p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.94rem;
+    }
+
+    .install-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .install-card .url-box {
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      background-color: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      word-break: break-all;
+      color: var(--text);
+    }
+
+    .install-card .card-actions {
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 4px;
+    }
+
+    .btn-sm {
+      padding: 8px 14px;
+      font-size: 0.88rem;
+    }
+
+    .copy-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .copy-feedback {
+      font-size: 0.84rem;
+      color: var(--success);
+      font-weight: 600;
+    }
+
+    /* Privacy list */
+    .privacy-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .privacy-list li {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+    }
+
+    .privacy-list strong {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 1rem;
+    }
+
+    .privacy-list span {
+      display: block;
+      color: var(--text-muted);
+      font-size: 0.92rem;
+    }
+
+    /* Publisher & Verification table */
+    .meta-table-wrap {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+
+    .meta-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .meta-table th,
+    .meta-table td {
+      text-align: left;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      font-size: 0.94rem;
+    }
+
+    .meta-table tr:last-child th,
+    .meta-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .meta-table th {
+      width: 240px;
+      color: var(--text-muted);
+      font-weight: 600;
+      background-color: var(--surface-elevated);
+    }
+
+    .meta-table td {
+      word-break: break-word;
+    }
+
+    /* Footer */
+    footer {
+      margin-top: 32px;
+      border-top: 1px solid var(--border);
+      padding: 28px 0 44px;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .kofi-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background-color: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .kofi-link:hover {
+      border-color: var(--accent);
+      background-color: var(--surface-elevated);
+      text-decoration: none;
+    }
+
+    @media (max-width: 900px) {
+      .grid-3,
+      .privacy-list {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 680px) {
+      .grid-2,
+      .grid-3,
+      .privacy-list {
+        grid-template-columns: 1fr;
+      }
+
+      .nav-links {
+        display: none;
+      }
+
+      .meta-table,
+      .meta-table tbody,
+      .meta-table tr,
+      .meta-table th,
+      .meta-table td {
+        display: block;
+        width: 100%;
+      }
+
+      .meta-table th {
+        padding-bottom: 6px;
+        border-bottom: none;
+      }
+
+      .meta-table td {
+        padding-top: 4px;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .card,
+      .meta-table-wrap,
+      .privacy-list li,
+      .toggle-btn,
+      .btn,
+      .pill {
+        border: 1px solid CanvasText;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img src="./icon.png" alt="Cursor Usage Monitor logo" width="32" height="32">
+        <span>Cursor Usage Monitor</span>
+      </a>
+
+      <nav class="header-nav" aria-label="Primary navigation">
+        <div class="nav-links">
+          <a href="#installation" data-i18n="nav.install">Installation</a>
+          <a href="#highlights" data-i18n="nav.highlights">Highlights</a>
+          <a href="#privacy" data-i18n="nav.privacy">Privacy</a>
+          <a href="#verification" data-i18n="nav.verification">Verification</a>
+        </div>
+        <div class="controls">
+          <button type="button" id="lang-toggle" class="toggle-btn" aria-pressed="false" aria-label="Switch language">繁體中文</button>
+          <button type="button" id="theme-toggle" class="toggle-btn" aria-pressed="false" aria-label="Toggle color theme">Light</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <section class="hero" aria-labelledby="hero-title">
+      <img class="hero-logo" src="./icon.png" alt="Cursor Usage Monitor icon" width="84" height="84">
+      <div class="badge-row">
+        <span class="pill pill-verified" data-i18n="hero.badgeLocal">Local-First &amp; Read-Only</span>
+        <span class="pill">Open VSX: GlenShih.cursor-usage-monitor</span>
+        <span class="pill">MIT License</span>
+      </div>
+      <h1 id="hero-title">Cursor Usage Monitor</h1>
+      <p class="subtitle" data-i18n="hero.subtitle">
+        Monitor Cursor plan quotas, on-demand spending, Grok weekly allowance, and per-model API token usage inside Cursor IDE &amp; macOS Menu Bar.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://open-vsx.org/extension/GlenShih/cursor-usage-monitor" target="_blank" rel="noopener noreferrer" data-i18n="hero.ctaOpenVsx">
+          Install on Open VSX
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/GlenSHIHSHIH/cursor_usage_monitor/releases" target="_blank" rel="noopener noreferrer" data-i18n="hero.ctaReleases">
+          Download Releases (VSIX &amp; macOS)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/GlenSHIHSHIH/cursor_usage_monitor" target="_blank" rel="noopener noreferrer" data-i18n="hero.ctaGithub">
+          GitHub Repository
+        </a>
+      </div>
+    </section>
+
+    <section id="installation" aria-labelledby="install-heading">
+      <div class="section-head">
+        <h2 id="install-heading" data-i18n="install.heading">Installation &amp; Download</h2>
+        <p data-i18n="install.lead">Install directly inside Cursor IDE via Open VSX, or download pre-built VSIX and macOS Menu Bar artifacts from GitHub Releases.</p>
+      </div>
+
+      <div class="grid-2">
+        <article class="card install-card">
+          <h3 data-i18n="install.openvsxTitle">Open VSX Registry</h3>
+          <p data-i18n="install.openvsxDesc">Official extension listing published via GitHub Actions OIDC Trusted Publishing under namespace GlenShih.</p>
+          <div class="url-box">https://open-vsx.org/extension/GlenShih/cursor-usage-monitor</div>
+          <div class="card-actions">
+            <a class="btn btn-primary btn-sm" href="https://open-vsx.org/extension/GlenShih/cursor-usage-monitor" target="_blank" rel="noopener noreferrer" data-i18n="install.openvsxBtn">Open on Open VSX</a>
+          </div>
+        </article>
+
+        <article class="card install-card">
+          <h3 data-i18n="install.ideTitle">Install inside Cursor IDE</h3>
+          <p data-i18n="install.ideDesc">Open the Extensions view in Cursor IDE (Cmd+Shift+X / Ctrl+Shift+X) and search for <code>GlenShih.cursor-usage-monitor</code> or <code>Cursor Usage Monitor</code>.</p>
+          <div class="url-box">ext install GlenShih.cursor-usage-monitor</div>
+          <div class="card-actions copy-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="copy-ext-id" data-i18n="install.copyBtn">Copy Extension ID</button>
+            <span id="copy-status" class="copy-feedback" role="status" aria-live="polite"></span>
+          </div>
+        </article>
+
+        <article class="card install-card">
+          <h3 data-i18n="install.releasesTitle">GitHub Releases (VSIX &amp; macOS Menu Bar App)</h3>
+          <p data-i18n="install.releasesDesc">Download signed release artifacts including the standalone <code>.vsix</code> package and <code>Cursor-Usage-Monitor-macOS.zip</code> Menu Bar app.</p>
+          <div class="url-box">https://github.com/GlenSHIHSHIH/cursor_usage_monitor/releases</div>
+          <div class="card-actions">
+            <a class="btn btn-secondary btn-sm" href="https://github.com/GlenSHIHSHIH/cursor_usage_monitor/releases" target="_blank" rel="noopener noreferrer" data-i18n="install.releasesBtn">Browse Releases</a>
+          </div>
+        </article>
+
+        <article class="card install-card">
+          <h3 data-i18n="install.repoTitle">GitHub Source Repository</h3>
+          <p data-i18n="install.repoDesc">Inspect the complete MIT-licensed source code, build scripts, release workflows, and issue tracker.</p>
+          <div class="url-box">https://github.com/GlenSHIHSHIH/cursor_usage_monitor</div>
+          <div class="card-actions">
+            <a class="btn btn-secondary btn-sm" href="https://github.com/GlenSHIHSHIH/cursor_usage_monitor" target="_blank" rel="noopener noreferrer" data-i18n="install.repoBtn">View Source on GitHub</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="highlights" aria-labelledby="highlights-heading">
+      <div class="section-head">
+        <h2 id="highlights-heading" data-i18n="highlights.heading">Highlights</h2>
+        <p data-i18n="highlights.lead">Built for real-time visibility into Cursor usage, spending, and token consumption without opening browser tabs.</p>
+      </div>
+
+      <div class="grid-3">
+        <article class="card">
+          <h3 data-i18n="hl.poolsTitle">Live Quota Pools</h3>
+          <p data-i18n="hl.poolsDesc">Track Cursor Models, Other Models, Grok Bot Weekly allowance, On-Demand spending, and Credit Grants in real time, aligned with official Cursor Spending metrics.</p>
+        </article>
+
+        <article class="card">
+          <h3 data-i18n="hl.tokensTitle">Per-Model Token Analytics &amp; Call Details</h3>
+          <p data-i18n="hl.tokensDesc">Inspect per-request call history, cache hit rates, conversation &amp; model breakdowns, and per-call billing tags directly in the dashboard.</p>
+        </article>
+
+        <article class="card">
+          <h3 data-i18n="hl.authTitle">Zero-Config Local IDE Auth</h3>
+          <p data-i18n="hl.authDesc">Reads your signed-in local <code>state.vscdb</code> in read-only mode and decrypts tokens via the OS keychain (<code>Cursor Safe Storage</code> on macOS). Never modifies <code>app.asar</code>.</p>
+        </article>
+
+        <article class="card">
+          <h3 data-i18n="hl.currencyTitle">Multi-Currency &amp; Live Exchange Rates</h3>
+          <p data-i18n="hl.currencyDesc">View spending in <code>USD</code>, <code>TWD</code>, <code>JPY</code>, <code>CNY</code>, <code>HKD</code>, <code>EUR</code>, or <code>GBP</code> with live exchange rate updates and built-in fallback rates.</p>
+        </article>
+
+        <article class="card">
+          <h3 data-i18n="hl.i18nTitle">10 Languages Built-in</h3>
+          <p data-i18n="hl.i18nDesc">Localized in <code>zh-TW</code>, <code>zh-CN</code>, <code>en</code>, <code>ja</code>, <code>ko</code>, <code>es</code>, <code>fr</code>, <code>de</code>, <code>pt-BR</code>, and <code>ru</code>, with automatic editor locale detection (<code>auto</code>).</p>
+        </article>
+
+        <article class="card">
+          <h3 data-i18n="hl.menubarTitle">macOS Menu Bar App &amp; IDE Quick Access</h3>
+          <p data-i18n="hl.menubarDesc">Includes Status Bar pill, <code>Cmd+Option+U</code> / <code>Ctrl+Alt+U</code> shortcut, Editor Title &amp; Activity Bar views, plus a standalone macOS Menu Bar app via GitHub Releases.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="privacy" aria-labelledby="privacy-heading">
+      <div class="section-head">
+        <h2 id="privacy-heading" data-i18n="privacy.heading">Privacy &amp; Security</h2>
+        <p data-i18n="privacy.lead">Designed with strict local-first principles so your IDE session and credentials stay on your machine.</p>
+      </div>
+
+      <ul class="privacy-list">
+        <li>
+          <strong data-i18n="priv.localTitle">Local-First Read-Only <code>state.vscdb</code></strong>
+          <span data-i18n="priv.localDesc">Credentials are read locally from Cursor IDE's <code>state.vscdb</code> in read-only mode and decrypted strictly in memory via the OS keychain.</span>
+        </li>
+        <li>
+          <strong data-i18n="priv.asarTitle">No <code>app.asar</code> Modification</strong>
+          <span data-i18n="priv.asarDesc">Never patches or alters Cursor application binaries, <code>app.asar</code>, or editor signature integrity.</span>
+        </li>
+        <li>
+          <strong data-i18n="priv.netTitle">Zero Credential Exfiltration</strong>
+          <span data-i18n="priv.netDesc">No telemetry or third-party credential transmission. Requests go only to official Cursor API endpoints and optional public exchange-rate APIs.</span>
+        </li>
+      </ul>
+    </section>
+
+    <section id="verification" aria-labelledby="verification-heading">
+      <div class="section-head">
+        <h2 id="verification-heading" data-i18n="verif.heading">Publisher &amp; Verification Info</h2>
+        <p data-i18n="verif.lead">Official metadata for Open VSX Registry and Cursor extension publisher verification.</p>
+      </div>
+
+      <div class="meta-table-wrap">
+        <table class="meta-table">
+          <tbody>
+            <tr>
+              <th scope="row" data-i18n="verif.publisherLabel">Publisher / Namespace</th>
+              <td><code>GlenShih</code></td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="verif.extIdLabel">Extension ID</th>
+              <td><code>GlenShih.cursor-usage-monitor</code></td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="verif.registryLabel">Registry</th>
+              <td><a href="https://open-vsx.org/extension/GlenShih/cursor-usage-monitor" target="_blank" rel="noopener noreferrer">https://open-vsx.org/extension/GlenShih/cursor-usage-monitor</a></td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="verif.sourceLabel">Source Code</th>
+              <td><a href="https://github.com/GlenSHIHSHIH/cursor_usage_monitor" target="_blank" rel="noopener noreferrer">https://github.com/GlenSHIHSHIH/cursor_usage_monitor</a></td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="verif.methodLabel">Publishing Method</th>
+              <td>GitHub Actions OIDC Trusted Publishing</td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="verif.licenseLabel">License</th>
+              <td>MIT</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <p data-i18n="footer.disclaimer">
+        Disclaimer: Cursor Usage Monitor is an unofficial, community-maintained extension and is not affiliated with, endorsed by, or officially connected to Cursor / Anysphere, Inc. Displayed quota and spend values rely on Cursor's APIs and actual billing is subject to your official Cursor dashboard.
+      </p>
+      <div class="footer-links">
+        <span>&copy; GlenShih &middot; MIT License</span>
+        <a class="kofi-link" href="https://ko-fi.com/M5I62BSS6T" target="_blank" rel="noopener noreferrer" data-i18n="footer.kofi">
+          &#9749; Support on Ko-fi (https://ko-fi.com/M5I62BSS6T)
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var translations = {
+        en: {
+          "nav.install": "Installation",
+          "nav.highlights": "Highlights",
+          "nav.privacy": "Privacy",
+          "nav.verification": "Verification",
+          "hero.badgeLocal": "Local-First & Read-Only",
+          "hero.subtitle": "Monitor Cursor plan quotas, on-demand spending, Grok weekly allowance, and per-model API token usage inside Cursor IDE & macOS Menu Bar.",
+          "hero.ctaOpenVsx": "Install on Open VSX",
+          "hero.ctaReleases": "Download Releases (VSIX & macOS)",
+          "hero.ctaGithub": "GitHub Repository",
+          "install.heading": "Installation & Download",
+          "install.lead": "Install directly inside Cursor IDE via Open VSX, or download pre-built VSIX and macOS Menu Bar artifacts from GitHub Releases.",
+          "install.openvsxTitle": "Open VSX Registry",
+          "install.openvsxDesc": "Official extension listing published via GitHub Actions OIDC Trusted Publishing under namespace GlenShih.",
+          "install.openvsxBtn": "Open on Open VSX",
+          "install.ideTitle": "Install inside Cursor IDE",
+          "install.ideDesc": "Open the Extensions view in Cursor IDE (Cmd+Shift+X / Ctrl+Shift+X) and search for `GlenShih.cursor-usage-monitor` or `Cursor Usage Monitor`.",
+          "install.copyBtn": "Copy Extension ID",
+          "install.releasesTitle": "GitHub Releases (VSIX & macOS Menu Bar App)",
+          "install.releasesDesc": "Download signed release artifacts including the standalone `.vsix` package and `Cursor-Usage-Monitor-macOS.zip` Menu Bar app.",
+          "install.releasesBtn": "Browse Releases",
+          "install.repoTitle": "GitHub Source Repository",
+          "install.repoDesc": "Inspect the complete MIT-licensed source code, build scripts, release workflows, and issue tracker.",
+          "install.repoBtn": "View Source on GitHub",
+          "highlights.heading": "Highlights",
+          "highlights.lead": "Built for real-time visibility into Cursor usage, spending, and token consumption without opening browser tabs.",
+          "hl.poolsTitle": "Live Quota Pools",
+          "hl.poolsDesc": "Track Cursor Models, Other Models, Grok Bot Weekly allowance, On-Demand spending, and Credit Grants in real time, aligned with official Cursor Spending metrics.",
+          "hl.tokensTitle": "Per-Model Token Analytics & Call Details",
+          "hl.tokensDesc": "Inspect per-request call history, cache hit rates, conversation & model breakdowns, and per-call billing tags directly in the dashboard.",
+          "hl.authTitle": "Zero-Config Local IDE Auth",
+          "hl.authDesc": "Reads your signed-in local `state.vscdb` in read-only mode and decrypts tokens via the OS keychain (`Cursor Safe Storage` on macOS). Never modifies `app.asar`.",
+          "hl.currencyTitle": "Multi-Currency & Live Exchange Rates",
+          "hl.currencyDesc": "View spending in `USD`, `TWD`, `JPY`, `CNY`, `HKD`, `EUR`, or `GBP` with live exchange rate updates and built-in fallback rates.",
+          "hl.i18nTitle": "10 Languages Built-in",
+          "hl.i18nDesc": "Localized in `zh-TW`, `zh-CN`, `en`, `ja`, `ko`, `es`, `fr`, `de`, `pt-BR`, and `ru`, with automatic editor locale detection (`auto`).",
+          "hl.menubarTitle": "macOS Menu Bar App & IDE Quick Access",
+          "hl.menubarDesc": "Includes Status Bar pill, `Cmd+Option+U` / `Ctrl+Alt+U` shortcut, Editor Title & Activity Bar views, plus a standalone macOS Menu Bar app via GitHub Releases.",
+          "privacy.heading": "Privacy & Security",
+          "privacy.lead": "Designed with strict local-first principles so your IDE session and credentials stay on your machine.",
+          "priv.localTitle": "Local-First Read-Only `state.vscdb`",
+          "priv.localDesc": "Credentials are read locally from Cursor IDE's `state.vscdb` in read-only mode and decrypted strictly in memory via the OS keychain.",
+          "priv.asarTitle": "No `app.asar` Modification",
+          "priv.asarDesc": "Never patches or alters Cursor application binaries, `app.asar`, or editor signature integrity.",
+          "priv.netTitle": "Zero Credential Exfiltration",
+          "priv.netDesc": "No telemetry or third-party credential transmission. Requests go only to official Cursor API endpoints and optional public exchange-rate APIs.",
+          "verif.heading": "Publisher & Verification Info",
+          "verif.lead": "Official metadata for Open VSX Registry and Cursor extension publisher verification.",
+          "verif.publisherLabel": "Publisher / Namespace",
+          "verif.extIdLabel": "Extension ID",
+          "verif.registryLabel": "Registry",
+          "verif.sourceLabel": "Source Code",
+          "verif.methodLabel": "Publishing Method",
+          "verif.licenseLabel": "License",
+          "footer.disclaimer": "Disclaimer: Cursor Usage Monitor is an unofficial, community-maintained extension and is not affiliated with, endorsed by, or officially connected to Cursor / Anysphere, Inc. Displayed quota and spend values rely on Cursor's APIs and actual billing is subject to your official Cursor dashboard.",
+          "footer.kofi": "☕ Support on Ko-fi (https://ko-fi.com/M5I62BSS6T)",
+          "copied": "Copied: GlenShih.cursor-usage-monitor"
+        },
+        "zh-Hant": {
+          "nav.install": "安裝與下載",
+          "nav.highlights": "核心功能",
+          "nav.privacy": "隱私與資安",
+          "nav.verification": "發布驗證資訊",
+          "hero.badgeLocal": "純本地唯讀認證",
+          "hero.subtitle": "在 Cursor IDE 與 macOS 選單列即時掌握 Cursor 方案配額、On-Demand 花費、Grok 每週額度與各模型 API Token 消耗明細。",
+          "hero.ctaOpenVsx": "前往 Open VSX 安裝",
+          "hero.ctaReleases": "下載 Releases (VSIX 與 macOS)",
+          "hero.ctaGithub": "GitHub 原始碼倉庫",
+          "install.heading": "安裝與下載",
+          "install.lead": "可直接於 Cursor IDE 透過 Open VSX 安裝，或至 GitHub Releases 下載 VSIX 與 macOS Menu Bar 應用程式。",
+          "install.openvsxTitle": "Open VSX Registry",
+          "install.openvsxDesc": "透過 GitHub Actions OIDC Trusted Publishing 正式發布於 GlenShih 命名空間。",
+          "install.openvsxBtn": "開啟 Open VSX 頁面",
+          "install.ideTitle": "於 Cursor IDE 內安裝",
+          "install.ideDesc": "開啟 Cursor IDE 擴充功能面板（Cmd+Shift+X / Ctrl+Shift+X），搜尋 `GlenShih.cursor-usage-monitor` 或 `Cursor Usage Monitor`。",
+          "install.copyBtn": "複製 Extension ID",
+          "install.releasesTitle": "GitHub Releases（VSIX 與 macOS Menu Bar App）",
+          "install.releasesDesc": "下載獨立 `.vsix` 安裝檔與 `Cursor-Usage-Monitor-macOS.zip` 選單列應用程式。",
+          "install.releasesBtn": "瀏覽 GitHub Releases",
+          "install.repoTitle": "GitHub 原始碼倉庫",
+          "install.repoDesc": "檢視完整 MIT 授權原始碼、建置腳本、發布 Workflow 與問題追蹤。",
+          "install.repoBtn": "前往 GitHub 倉庫",
+          "highlights.heading": "核心功能亮點",
+          "highlights.lead": "免開瀏覽器分頁，直接在開發環境即時掌握配額、花費與模型 Token 明細。",
+          "hl.poolsTitle": "Live Quota Pools（即時配額池）",
+          "hl.poolsDesc": "同步追蹤 Cursor Models、Other Models、Grok Bot 每週額度、On-Demand 花費與 Credit Grants，對齊官方 Spending 指標。",
+          "hl.tokensTitle": "模型 Token 分析與逐筆明細",
+          "hl.tokensDesc": "於儀表板直接檢視逐筆請求明細、快取命中率（Cache Hit Rate）、對話與模型分組統計及計費標籤。",
+          "hl.authTitle": "零設定本地端認證",
+          "hl.authDesc": "以唯讀模式讀取本地 `state.vscdb` 並透過系統鑰匙圈解密（macOS `Cursor Safe Storage`），絕不修改 `app.asar`。",
+          "hl.currencyTitle": "多幣別與即時匯率",
+          "hl.currencyDesc": "支援 `USD`、`TWD`、`JPY`、`CNY`、`HKD`、`EUR`、`GBP` 切換顯示，內建即時匯率更新與備援匯率。",
+          "hl.i18nTitle": "內建 10 國語系",
+          "hl.i18nDesc": "完整支援繁體中文、簡體中文、英文、日文、韓文、西文、法文、德文、巴西葡文與俄文，並支援 `auto` 自動偵測。",
+          "hl.menubarTitle": "macOS Menu Bar App 與 IDE 快速入口",
+          "hl.menubarDesc": "提供底部狀態列膠囊、`Cmd+Option+U` / `Ctrl+Alt+U` 快捷鍵、側邊欄儀表板，以及可獨立執行的 macOS 選單列 App。",
+          "privacy.heading": "隱私與資安聲明",
+          "privacy.lead": "嚴格遵守純本地唯讀設計原則，確保你的登入狀態與憑證不離開本機。",
+          "priv.localTitle": "純本地唯讀 `state.vscdb`",
+          "priv.localDesc": "僅以唯讀方式讀取 Cursor IDE 本機 `state.vscdb`，並於記憶體中透過系統鑰匙圈解密使用。",
+          "priv.asarTitle": "絕不修改 `app.asar`",
+          "priv.asarDesc": "不修改任何 Cursor 主程式、`app.asar` 或應用程式簽章完整性。",
+          "priv.netTitle": "絕不外傳憑證或遙測",
+          "priv.netDesc": "無任何遙測或第三方憑證上傳，連線僅限 Cursor 官方 API 與可選的公開匯率介面。",
+          "verif.heading": "發布者與驗證資訊",
+          "verif.lead": "供 Open VSX Registry 與 Cursor 官方發布者驗證核對之公開資訊。",
+          "verif.publisherLabel": "發布者 / Namespace",
+          "verif.extIdLabel": "Extension ID",
+          "verif.registryLabel": "擴充市集 Registry",
+          "verif.sourceLabel": "原始碼倉庫",
+          "verif.methodLabel": "發布方式",
+          "verif.licenseLabel": "授權條款",
+          "footer.disclaimer": "免責聲明：Cursor Usage Monitor 為非官方社群維護之開源擴充功能，與 Cursor / Anysphere, Inc. 無官方隸屬或背書關係。各項配額與費用數據取自 Cursor API，實際計費仍以官方帳單頁面為準。",
+          "footer.kofi": "☕ 在 Ko-fi 贊助支持 (https://ko-fi.com/M5I62BSS6T)",
+          "copied": "已複製：GlenShih.cursor-usage-monitor"
+        }
+      };
+
+      var currentLang = "en";
+      var langBtn = document.getElementById("lang-toggle");
+      var themeBtn = document.getElementById("theme-toggle");
+      var copyBtn = document.getElementById("copy-ext-id");
+      var copyStatus = document.getElementById("copy-status");
+      var root = document.documentElement;
+
+      function renderFormattedText(el, text) {
+        var parts = text.split("`");
+        if (parts.length === 1) {
+          el.textContent = text;
+          return;
+        }
+        el.textContent = "";
+        for (var i = 0; i < parts.length; i++) {
+          if (!parts[i]) {
+            continue;
+          }
+          if (i % 2 === 1) {
+            var codeEl = document.createElement("code");
+            codeEl.textContent = parts[i];
+            el.appendChild(codeEl);
+          } else {
+            el.appendChild(document.createTextNode(parts[i]));
+          }
+        }
+      }
+
+      function applyLanguage(lang) {
+        currentLang = lang;
+        root.lang = lang;
+        var dict = translations[lang];
+        var nodes = document.querySelectorAll("[data-i18n]");
+        for (var i = 0; i < nodes.length; i++) {
+          var key = nodes[i].getAttribute("data-i18n");
+          if (dict[key]) {
+            renderFormattedText(nodes[i], dict[key]);
+          }
+        }
+        langBtn.textContent = lang === "en" ? "繁體中文" : "English";
+        langBtn.setAttribute("aria-pressed", String(lang !== "en"));
+        updateThemeLabel();
+      }
+
+      function updateThemeLabel() {
+        var isLight = root.getAttribute("data-theme") === "light";
+        if (currentLang === "en") {
+          themeBtn.textContent = isLight ? "Dark" : "Light";
+        } else {
+          themeBtn.textContent = isLight ? "深色" : "淺色";
+        }
+        themeBtn.setAttribute("aria-pressed", String(isLight));
+      }
+
+      langBtn.addEventListener("click", function () {
+        applyLanguage(currentLang === "en" ? "zh-Hant" : "en");
+      });
+
+      themeBtn.addEventListener("click", function () {
+        var next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+        root.setAttribute("data-theme", next);
+        var metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) {
+          metaTheme.setAttribute("content", next === "light" ? "#f5f7fb" : "#14151a");
+        }
+        updateThemeLabel();
+      });
+
+      copyBtn.addEventListener("click", function () {
+        var extId = "GlenShih.cursor-usage-monitor";
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(extId).then(function () {
+            copyStatus.textContent = translations[currentLang].copied;
+          });
+        } else {
+          copyStatus.textContent = extId;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
