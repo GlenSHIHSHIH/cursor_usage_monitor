@@ -1,5 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,7 +86,7 @@ function buildInfoPlist(version) {
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.local.cursor-usage-monitor.menubar</string>
+  <string>com.glenshih.cursor-usage-monitor.menubar</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -141,6 +151,101 @@ function buildAppIcon() {
   }
 }
 
+function readTrimmedEnv(name) {
+  const value = process.env[name];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function runCodesign({ targetPath, identity, keychainPath, hardenedRuntime }) {
+  const args = ["--force"];
+  if (hardenedRuntime) {
+    args.push("--options", "runtime");
+  }
+  args.push("--timestamp");
+  if (keychainPath) {
+    args.push("--keychain", keychainPath);
+  }
+  args.push("--sign", identity, targetPath);
+  execFileSync("codesign", args, { stdio: "inherit" });
+}
+
+function signAppBundle({ identity, keychainPath }) {
+  if (!identity) {
+    try {
+      execFileSync("codesign", ["--force", "--deep", "--sign", "-", appBundleDir], {
+        stdio: "pipe",
+      });
+    } catch {
+      // Ad-hoc codesign is best-effort.
+    }
+    return;
+  }
+
+  runCodesign({ targetPath: binaryPath, identity, keychainPath, hardenedRuntime: true });
+  runCodesign({ targetPath: appBundleDir, identity, keychainPath, hardenedRuntime: true });
+}
+
+function createZipArchive(sourceDir, zipPath) {
+  rmSync(zipPath, { force: true });
+  execFileSync("ditto", ["-c", "-k", "--keepParent", sourceDir, zipPath], { stdio: "inherit" });
+}
+
+function notarizeArtifact(artifactPath, { appleId, applePassword, teamId }) {
+  try {
+    execFileSync(
+      "xcrun",
+      [
+        "notarytool",
+        "submit",
+        artifactPath,
+        "--apple-id",
+        appleId,
+        "--password",
+        applePassword,
+        "--team-id",
+        teamId,
+        "--wait",
+      ],
+      { stdio: "inherit" },
+    );
+  } catch (err) {
+    const status = err && typeof err === "object" && "status" in err ? err.status : "unknown";
+    throw new Error(`Notarization failed for ${artifactPath} (exit code: ${status})`);
+  }
+}
+
+function stapleArtifact(artifactPath) {
+  execFileSync("xcrun", ["stapler", "staple", artifactPath], { stdio: "inherit" });
+}
+
+function buildDmgArchive(dmgPath) {
+  const stagingDir = mkdtempSync(join(tmpdir(), "cursor-usage-monitor-dmg-"));
+  try {
+    execFileSync("ditto", [appBundleDir, join(stagingDir, "Cursor Usage Monitor.app")], {
+      stdio: "inherit",
+    });
+    symlinkSync("/Applications", join(stagingDir, "Applications"));
+    rmSync(dmgPath, { force: true });
+    execFileSync(
+      "hdiutil",
+      [
+        "create",
+        "-volname",
+        "Cursor Usage Monitor",
+        "-srcfolder",
+        stagingDir,
+        "-ov",
+        "-format",
+        "UDZO",
+        dmgPath,
+      ],
+      { stdio: "inherit" },
+    );
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
 function main() {
   if (process.platform !== "darwin") {
     throw new Error("menubar/build-app.mjs only supports macOS (darwin).");
@@ -193,20 +298,46 @@ function main() {
   writeFileSync(join(resourcesDir, "node-path.txt"), `${resolveNodeBin()}\n`, "utf8");
   buildAppIcon();
 
-  try {
-    execFileSync("codesign", ["--force", "--deep", "--sign", "-", appBundleDir], {
-      stdio: "pipe",
-    });
-  } catch {
-    // Ad-hoc codesign is best-effort.
-  }
+  const signingIdentity = readTrimmedEnv("APPLE_SIGNING_IDENTITY");
+  const keychainPath = readTrimmedEnv("APPLE_KEYCHAIN_PATH");
+  const appleId = readTrimmedEnv("APPLE_ID");
+  const applePassword = readTrimmedEnv("APPLE_APP_SPECIFIC_PASSWORD");
+  const teamId = readTrimmedEnv("APPLE_TEAM_ID");
+  const shouldNotarize = Boolean(signingIdentity && appleId && applePassword && teamId);
+
+  signAppBundle({ identity: signingIdentity, keychainPath });
 
   const zipPath = join(distAppDir, "Cursor-Usage-Monitor-macOS.zip");
-  rmSync(zipPath, { force: true });
-  execFileSync("ditto", ["-c", "-k", "--keepParent", appBundleDir, zipPath], { stdio: "inherit" });
+  createZipArchive(appBundleDir, zipPath);
+
+  if (shouldNotarize) {
+    console.log("Notarizing Cursor Usage Monitor.app...");
+    notarizeArtifact(zipPath, { appleId, applePassword, teamId });
+    stapleArtifact(appBundleDir);
+    createZipArchive(appBundleDir, zipPath);
+  }
+
+  const dmgPath = join(distAppDir, "Cursor-Usage-Monitor-macOS.dmg");
+  buildDmgArchive(dmgPath);
+
+  if (signingIdentity) {
+    runCodesign({
+      targetPath: dmgPath,
+      identity: signingIdentity,
+      keychainPath,
+      hardenedRuntime: false,
+    });
+  }
+
+  if (shouldNotarize) {
+    console.log("Notarizing Cursor-Usage-Monitor-macOS.dmg...");
+    notarizeArtifact(dmgPath, { appleId, applePassword, teamId });
+    stapleArtifact(dmgPath);
+  }
 
   console.log(`Built ${appBundleDir}`);
   console.log(`Zipped ${zipPath}`);
+  console.log(`Packaged ${dmgPath}`);
 }
 
 main();

@@ -79,8 +79,78 @@ jobs:
       - name: Package VSIX
         run: npm run package:vsix -- --no-bump
 
+      - name: Import Apple Developer ID certificate
+        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/certificate.p12"
+          G2_CERT_PATH="${RUNNER_TEMP}/DeveloperIDCA-G2.cer"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::${KEYCHAIN_PASSWORD}"
+
+          printf '%s' "${APPLE_CERTIFICATE_BASE64}" | base64 --decode > "${CERT_PATH}"
+          rm -f "${KEYCHAIN_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+
+          XCODE_G2_CERT="/Applications/Xcode.app/Contents/SharedFrameworks/AssetRuntime/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA-G2.cer"
+          if [[ -f "${XCODE_G2_CERT}" ]]; then
+            security import "${XCODE_G2_CERT}" -k "${KEYCHAIN_PATH}" -T /usr/bin/codesign
+          else
+            curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "${G2_CERT_PATH}"
+            security import "${G2_CERT_PATH}" -k "${KEYCHAIN_PATH}" -T /usr/bin/codesign
+          fi
+
+          security import "${CERT_PATH}" \
+            -k "${KEYCHAIN_PATH}" \
+            -P "${APPLE_CERTIFICATE_PASSWORD}" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}" >/dev/null
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%\"}"
+            line="${line#\"}"
+            [[ -n "${line}" ]] && EXISTING_KEYCHAINS+=("${line}")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" "${EXISTING_KEYCHAINS[@]}"
+
+          SIGNING_IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "${SIGNING_IDENTITY}" ]]; then
+            echo "::error::Failed to detect Developer ID Application identity in temporary keychain"
+            exit 1
+          fi
+
+          {
+            echo "APPLE_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+            echo "APPLE_SIGNING_IDENTITY=${SIGNING_IDENTITY}"
+          } >> "${GITHUB_ENV}"
+          echo "Imported signing identity: ${SIGNING_IDENTITY}"
+
       - name: Build macOS menu bar app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npm run build:menubar
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          set +e
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          if [[ -f "${KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${KEYCHAIN_PATH}" >/dev/null 2>&1 || rm -f "${KEYCHAIN_PATH}"
+          fi
+          rm -f "${RUNNER_TEMP}/certificate.p12" "${RUNNER_TEMP}/DeveloperIDCA-G2.cer"
 
       - name: Create or update GitHub Release
         env:
@@ -89,6 +159,7 @@ jobs:
           set -euo pipefail
           vsix="cursor-usage-monitor-${PKG_VERSION}.vsix"
           zip="dist-app/Cursor-Usage-Monitor-macOS.zip"
+          dmg="dist-app/Cursor-Usage-Monitor-macOS.dmg"
           if [[ ! -f "${vsix}" ]]; then
             echo "::error::Missing ${vsix}"
             exit 1
@@ -97,10 +168,14 @@ jobs:
             echo "::error::Missing ${zip}"
             exit 1
           fi
+          if [[ ! -f "${dmg}" ]]; then
+            echo "::error::Missing ${dmg}"
+            exit 1
+          fi
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" "${vsix}" "${zip}" --clobber
+            gh release upload "${RELEASE_TAG}" "${vsix}" "${zip}" "${dmg}" --clobber
           else
-            gh release create "${RELEASE_TAG}" "${vsix}" "${zip}" --title "${RELEASE_TAG}" --generate-notes
+            gh release create "${RELEASE_TAG}" "${vsix}" "${zip}" "${dmg}" --title "${RELEASE_TAG}" --generate-notes
           fi
 
       - name: Publish to Open VSX
