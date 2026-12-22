@@ -80,12 +80,15 @@ jobs:
         run: npm run package:vsix -- --no-bump
 
       - name: Import Apple Developer ID certificate
-        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "${APPLE_CERTIFICATE_BASE64:-}" ]]; then
+            echo "APPLE_CERTIFICATE_BASE64 is not set; skipping Developer ID signing."
+            exit 0
+          fi
           KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
           CERT_PATH="${RUNNER_TEMP}/certificate.p12"
           G2_CERT_PATH="${RUNNER_TEMP}/DeveloperIDCA-G2.cer"
