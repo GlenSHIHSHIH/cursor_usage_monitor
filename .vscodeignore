@@ -34,3 +34,6 @@ locales/**
 scripts/**
 site
 site/**
+*.p12
+*.pem
+*.key
