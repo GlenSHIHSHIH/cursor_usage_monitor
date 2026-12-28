@@ -214,7 +214,10 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   const token = randomBytes(32).toString("hex");
   const store = new FileStateStore(options.statePath);
   const cache = new SnapshotCache(store);
-  const browserAuthStore = options.browserAuthStore ?? new KeychainBrowserAuthStore();
+  const fallbackFilePath = options.statePath
+    ? path.join(path.dirname(options.statePath), "browser-auth.json")
+    : undefined;
+  const browserAuthStore = options.browserAuthStore ?? new KeychainBrowserAuthStore({ fallbackFilePath });
   const browserLoginClient = options.browserLoginClient ?? new CursorBrowserLoginClient();
   const openExternal = options.openExternalUrl ?? openSystemBrowser;
   let loginAbort: AbortController | null = null;
