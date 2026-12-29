@@ -22,6 +22,7 @@ cursor-usage-monitor*
 # secrets, env & local databases
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.p12

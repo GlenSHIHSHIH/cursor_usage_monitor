@@ -151,6 +151,56 @@ function buildAppIcon() {
   }
 }
 
+function loadEnvFile(filePath, externalEnvKeys) {
+  if (!existsSync(filePath)) {
+    return;
+  }
+
+  const content = readFileSync(filePath, "utf8");
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+
+    const normalizedLine = trimmed.replace(/^export\s+/, "").trim();
+    const eqIndex = normalizedLine.indexOf("=");
+    if (eqIndex <= 0) {
+      continue;
+    }
+
+    const key = normalizedLine.slice(0, eqIndex).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || externalEnvKeys.has(key)) {
+      continue;
+    }
+
+    const rawValue = normalizedLine.slice(eqIndex + 1).trim();
+    let value;
+    if (
+      rawValue.length >= 2 &&
+      ((rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+        (rawValue.startsWith("'") && rawValue.endsWith("'")))
+    ) {
+      value = rawValue.slice(1, -1);
+    } else {
+      value = rawValue.replace(/\s+#.*$/, "").trim();
+    }
+
+    process.env[key] = value;
+  }
+}
+
+function loadLocalEnvFiles() {
+  const externalEnvKeys = new Set(
+    Object.entries(process.env)
+      .filter(([, value]) => typeof value === "string" && value.trim() !== "")
+      .map(([key]) => key),
+  );
+
+  loadEnvFile(join(rootDir, ".env"), externalEnvKeys);
+  loadEnvFile(join(rootDir, ".env.local"), externalEnvKeys);
+}
+
 function readTrimmedEnv(name) {
   const value = process.env[name];
   return typeof value === "string" ? value.trim() : "";
@@ -247,6 +297,8 @@ function buildDmgArchive(dmgPath) {
 }
 
 function main() {
+  loadLocalEnvFiles();
+
   if (process.platform !== "darwin") {
     throw new Error("menubar/build-app.mjs only supports macOS (darwin).");
   }
@@ -304,6 +356,21 @@ function main() {
   const applePassword = readTrimmedEnv("APPLE_APP_SPECIFIC_PASSWORD");
   const teamId = readTrimmedEnv("APPLE_TEAM_ID");
   const shouldNotarize = Boolean(signingIdentity && appleId && applePassword && teamId);
+
+  if (signingIdentity && !shouldNotarize) {
+    const missingNotarizeVars = [
+      !appleId ? "APPLE_ID" : "",
+      !applePassword ? "APPLE_APP_SPECIFIC_PASSWORD" : "",
+      !teamId ? "APPLE_TEAM_ID" : "",
+    ].filter(Boolean);
+    console.log(
+      `Signing with Developer ID, skipping notarization (missing: ${missingNotarizeVars.join(", ")}).`,
+    );
+  } else if (shouldNotarize) {
+    console.log("Signing with Developer ID and Apple notarization enabled.");
+  } else {
+    console.log("APPLE_SIGNING_IDENTITY not set; using ad-hoc signing and skipping notarization.");
+  }
 
   signAppBundle({ identity: signingIdentity, keychainPath });
 
