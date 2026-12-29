@@ -9,12 +9,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ConnectClient } from "../api/connect-client";
 import { DashboardRestClient } from "../api/rest-client";
-import { AuthProvider } from "../auth/auth-provider";
+import { AuthProvider, isKeychainAuthFailure } from "../auth/auth-provider";
 import { KeychainBrowserAuthStore } from "../auth/browser-auth-store";
 import { CursorBrowserLoginClient } from "../auth/browser-login";
 import { CliAuthReader } from "../auth/cli-auth";
 import { GrokBotAuthReader } from "../auth/grok-bot-auth";
 import { TokenRefresher } from "../auth/refresh";
+import { clearKeychainFailureCache } from "../auth/safe-storage";
 import { StateDbReader } from "../auth/state-db";
 import type { AuthDiagnosis, IBrowserAuthStore, IBrowserLoginClient } from "../auth/types";
 import { SnapshotCache } from "../core/cache";
@@ -191,6 +192,7 @@ export interface MenuBarServerOptions {
   readonly hostLocale?: string;
   readonly watchStdin?: boolean;
   readonly startPoller?: boolean;
+  readonly autoBrowserLoginOnKeychainError?: boolean;
   readonly authProvider?: AuthProvider;
   readonly browserAuthStore?: IBrowserAuthStore;
   readonly browserLoginClient?: IBrowserLoginClient;
@@ -220,9 +222,11 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
   const browserAuthStore = options.browserAuthStore ?? new KeychainBrowserAuthStore({ fallbackFilePath });
   const browserLoginClient = options.browserLoginClient ?? new CursorBrowserLoginClient();
   const openExternal = options.openExternalUrl ?? openSystemBrowser;
+  const autoBrowserLoginOnKeychainError = options.autoBrowserLoginOnKeychainError ?? true;
   let loginAbort: AbortController | null = null;
   let loginGeneration = 0;
   let latestBrowserLogin = false;
+  let autoKeychainBrowserLoginAttempted = false;
   const auth =
     options.authProvider ??
     new AuthProvider({
@@ -358,6 +362,17 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
         const diagnosis = await auth.diagnose();
         latestDiagnosis = diagnosis;
         broadcast({ type: "diagnosis", diagnosis });
+        if (diagnosis.source !== "none") {
+          autoKeychainBrowserLoginAttempted = false;
+        } else if (
+          autoBrowserLoginOnKeychainError &&
+          isKeychainAuthFailure(diagnosis) &&
+          !autoKeychainBrowserLoginAttempted &&
+          !latestBrowserLogin
+        ) {
+          autoKeychainBrowserLoginAttempted = true;
+          void beginBrowserLogin();
+        }
       } catch (error) {
         reportFailure(error);
       }
@@ -386,17 +401,24 @@ export async function startMenuBarServer(options: MenuBarServerOptions = {}): Pr
     const language = activeLanguage();
     setLoading(true);
     try {
+      clearKeychainFailureCache();
       auth.clearMemory();
       const diagnosis = await auth.diagnose();
       latestDiagnosis = diagnosis;
       broadcast({ type: "diagnosis", diagnosis });
       const signedIn = diagnosis.source !== "none";
       if (!signedIn) {
+        if (isKeychainAuthFailure(diagnosis)) {
+          autoKeychainBrowserLoginAttempted = true;
+          await beginBrowserLogin();
+          return;
+        }
         const message = SERVER_MESSAGES[language].noLocalLogin;
         latestError = { code: ErrorCode.AuthRequired, message };
         broadcast({ type: "error", code: ErrorCode.AuthRequired, message });
         return;
       }
+      autoKeychainBrowserLoginAttempted = false;
       await refresh(true);
     } catch (error) {
       reportFailure(error);

@@ -10,7 +10,16 @@ const PBKDF2_SALT = "saltysalt";
 const PBKDF2_ITERATIONS = 1003;
 const KEY_BYTES = 16;
 
+const KEYCHAIN_FAILURE_COOLDOWN_MS = 60_000;
+
 const keychainPasswords = new Map<string, string>();
+const keychainFailures = new Map<string, number>();
+const keychainInFlight = new Map<string, Promise<string | null>>();
+
+/** 清除鑰匙圈讀取失敗的短期冷卻快取（供手動重新同步本機認證時重試）。 */
+export function clearKeychainFailureCache(): void {
+  keychainFailures.clear();
+}
 
 export function isCursorSafeStorage(value: string): boolean {
   return value.startsWith(CURSOR_SAFE_STORAGE_PREFIX);
@@ -48,32 +57,47 @@ export function decryptCursorSafeStorage(stored: string, password: string): stri
 
 /**
  * 從登入鑰匙圈讀取指定 service 的密碼。成功結果依 service 快取。
- * 失敗或非 macOS 返回 null，不把 stdout／stderr 往外丟，也不快取失敗。
+ * 失敗時快取短期冷卻（60 秒）並合併並發查詢，避免輪詢與診斷反覆觸發 macOS 鑰匙圈授權視窗。
+ * 失敗或非 macOS 返回 null，不把 stdout／stderr 往外丟。
  */
 export function readKeychainPassword(service: string): Promise<string | null> {
   const cached = keychainPasswords.get(service);
   if (cached) return Promise.resolve(cached);
+  const failedAt = keychainFailures.get(service);
+  if (failedAt != null && Date.now() - failedAt < KEYCHAIN_FAILURE_COOLDOWN_MS) {
+    return Promise.resolve(null);
+  }
+  const inFlight = keychainInFlight.get(service);
+  if (inFlight) return inFlight;
   if (process.platform !== "darwin") return Promise.resolve(null);
-  return new Promise((resolve) => {
+  let settled = false;
+  const promise = new Promise<string | null>((resolve) => {
     execFile(
       SECURITY_BIN,
       ["find-generic-password", "-s", service, "-w"],
       { timeout: 5_000, maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true },
       (error, stdout) => {
+        settled = true;
+        keychainInFlight.delete(service);
         if (error) {
+          keychainFailures.set(service, Date.now());
           resolve(null);
           return;
         }
         const password = String(stdout).trim();
         if (!password) {
+          keychainFailures.set(service, Date.now());
           resolve(null);
           return;
         }
+        keychainFailures.delete(service);
         keychainPasswords.set(service, password);
         resolve(password);
       },
     );
   });
+  if (!settled) keychainInFlight.set(service, promise);
+  return promise;
 }
 
 /** 從登入鑰匙圈讀取 Cursor Safe Storage 密碼。 */

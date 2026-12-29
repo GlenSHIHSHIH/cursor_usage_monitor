@@ -1,11 +1,12 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import * as vscode from "vscode";
-import { AuthProvider } from "./auth/auth-provider";
+import { AuthProvider, isKeychainAuthFailure } from "./auth/auth-provider";
 import { CursorBrowserLoginClient } from "./auth/browser-login";
 import { VscodeBrowserAuthStore } from "./auth/browser-auth-store";
 import { CliAuthReader } from "./auth/cli-auth";
 import { GrokBotAuthReader } from "./auth/grok-bot-auth";
+import { clearKeychainFailureCache } from "./auth/safe-storage";
 import { StateDbReader } from "./auth/state-db";
 import { TokenRefresher } from "./auth/refresh";
 import { ConnectClient } from "./api/connect-client";
@@ -37,6 +38,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const browserLoginClient = new CursorBrowserLoginClient();
   let loginAbort: AbortController | null = null;
   let loginGeneration = 0;
+  let browserLoginActive = false;
+  let autoKeychainBrowserLoginAttempted = false;
   const auth = new AuthProvider({
     stateDb: new StateDbReader(),
     refresher: new TokenRefresher(),
@@ -204,6 +207,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try {
       const diagnosis = await auth.diagnose();
       dashboard.renderDiagnosis(diagnosis);
+      if (diagnosis.source !== "none") {
+        autoKeychainBrowserLoginAttempted = false;
+      } else if (
+        isKeychainAuthFailure(diagnosis) &&
+        !autoKeychainBrowserLoginAttempted &&
+        !browserLoginActive
+      ) {
+        autoKeychainBrowserLoginAttempted = true;
+        void beginBrowserLogin();
+      }
     } catch (error) {
       reportFailure(error);
     }
@@ -240,16 +253,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await openDashboard();
     dashboard.renderLoading(true);
     try {
+      clearKeychainFailureCache();
       auth.clearMemory();
       const diagnosis = await auth.diagnose();
       dashboard.renderDiagnosis(diagnosis);
       const signedIn = diagnosis.source !== "none";
       if (!signedIn) {
+        if (isKeychainAuthFailure(diagnosis)) {
+          autoKeychainBrowserLoginAttempted = true;
+          await beginBrowserLogin();
+          return;
+        }
         const message = copy.noLocalLogin;
         dashboard.renderError(ErrorCode.AuthRequired, message);
         void vscode.window.showInformationMessage(message);
         return;
       }
+      autoKeychainBrowserLoginAttempted = false;
       const refreshed = await refresh(true);
       if (!refreshed) return;
       const email = diagnosis.emailMasked;
@@ -262,6 +282,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   }
 
+  function setBrowserLoginActive(active: boolean): void {
+    browserLoginActive = active;
+    dashboard.renderBrowserLoginState(active);
+  }
+
   async function beginBrowserLogin(): Promise<void> {
     loginAbort?.abort();
     const controller = new AbortController();
@@ -271,7 +296,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const session = browserLoginClient.startLogin();
       await vscode.env.openExternal(vscode.Uri.parse(session.loginUrl));
       if (generation !== loginGeneration || controller.signal.aborted) return;
-      dashboard.renderBrowserLoginState(true);
+      setBrowserLoginActive(true);
       const result = await browserLoginClient.pollForResult(
         { uuid: session.uuid, verifier: session.verifier },
         controller.signal,
@@ -295,7 +320,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } finally {
       if (generation === loginGeneration) {
         if (loginAbort === controller) loginAbort = null;
-        dashboard.renderBrowserLoginState(false);
+        setBrowserLoginActive(false);
       }
     }
   }
@@ -304,7 +329,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     loginGeneration += 1;
     loginAbort?.abort();
     loginAbort = null;
-    dashboard.renderBrowserLoginState(false);
+    setBrowserLoginActive(false);
   }
 
   async function signOutBrowserAuth(): Promise<void> {

@@ -8,6 +8,7 @@ import {
 import { synthesizeSessionCookie } from "./cookie";
 import { decodeJwtClaims, maskEmail, maskSecret, userIdFromSub } from "./jwt";
 import { cursorStateDbCandidates } from "./paths";
+import { ENCRYPTED_TOKEN_DECRYPT_FAILED_MESSAGE } from "./state-db";
 import {
   ACCESS_TOKEN_REFRESH_WINDOW_MS,
   type AuthCredentials,
@@ -47,6 +48,16 @@ const EMPTY_CREDENTIALS: AuthCredentials = {
   source: "none",
   expiresAtMs: null,
 };
+
+export function isKeychainAuthFailure(
+  diagnosis: Pick<AuthDiagnosis, "source" | "failureCode" | "failureMessage">,
+): boolean {
+  return (
+    diagnosis.source === "none" &&
+    diagnosis.failureCode === ErrorCode.AuthDbReadFailed &&
+    diagnosis.failureMessage === ENCRYPTED_TOKEN_DECRYPT_FAILED_MESSAGE
+  );
+}
 
 export class AuthProvider implements IAuthProvider {
   private memory: AuthCredentials | null = null;

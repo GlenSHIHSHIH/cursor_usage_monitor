@@ -17,6 +17,8 @@ const DEFAULT_MAX_SQLJS_BYTES = 32 * 1024 * 1024;
 const SQLITE_EXEC_TIMEOUT_MS = 5_000;
 const SQLITE_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 const FIELD_SEPARATOR = "\u001f";
+export const ENCRYPTED_TOKEN_DECRYPT_FAILED_MESSAGE =
+  "Cursor access token is encrypted and could not be decrypted.";
 const TOO_LARGE_FOR_SQLJS_MESSAGE =
   "Authentication database is too large for in-memory fallback; install the sqlite3 CLI.";
 const AUTH_ITEMS_SQL =
@@ -74,7 +76,7 @@ export class StateDbReader implements IStateDbReader {
     const readPassword = this.options.readSafeStoragePassword ?? readCursorSafeStoragePassword;
     const password = await readPassword();
     if (!password) {
-      throw new UsageMonitorError(ErrorCode.AuthDbReadFailed, "Cursor access token is encrypted and could not be decrypted.");
+      throw new UsageMonitorError(ErrorCode.AuthDbReadFailed, ENCRYPTED_TOKEN_DECRYPT_FAILED_MESSAGE);
     }
     return {
       ...items,
@@ -120,7 +122,7 @@ function revealStoredSecret(value: string | null, password: string): string | nu
   if (!value || !isCursorSafeStorage(value)) return value;
   const plain = decryptCursorSafeStorage(value, password);
   if (!plain) {
-    throw new UsageMonitorError(ErrorCode.AuthDbReadFailed, "Cursor access token is encrypted and could not be decrypted.");
+    throw new UsageMonitorError(ErrorCode.AuthDbReadFailed, ENCRYPTED_TOKEN_DECRYPT_FAILED_MESSAGE);
   }
   return plain;
 }

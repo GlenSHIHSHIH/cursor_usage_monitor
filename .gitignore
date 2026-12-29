@@ -26,6 +26,7 @@ cursor-usage-monitor*
 *.pem
 *.key
 *.p12
+*.cer
 *.vscdb
 *.vscdb-wal
 *.vscdb-shm
