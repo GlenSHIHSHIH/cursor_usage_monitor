@@ -10,6 +10,11 @@ name: Release & Publish
         description: "Optional tag to release, e.g. v0.2.0; defaults to v<package.json version>"
         required: false
         type: string
+      skip_macos:
+        description: "Skip macOS Menu Bar build/upload (useful when notarized DMG/ZIP are already uploaded locally)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -20,9 +25,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: macos-latest
-    timeout-minutes: 45
+  publish-vsix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      pkg_version: ${{ steps.version.outputs.pkg_version }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,6 +47,7 @@ jobs:
         run: npm ci
 
       - name: Resolve and verify version
+        id: version
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -65,6 +74,10 @@ jobs:
             echo "PKG_VERSION=${PKG_VERSION}"
             echo "RELEASE_TAG=${RELEASE_TAG}"
           } >> "${GITHUB_ENV}"
+          {
+            echo "pkg_version=${PKG_VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
+          } >> "${GITHUB_OUTPUT}"
           echo "Release tag ${RELEASE_TAG} matches package.json ${PKG_VERSION}"
 
       - name: Typecheck
@@ -78,6 +91,52 @@ jobs:
 
       - name: Package VSIX
         run: npm run package:vsix -- --no-bump
+
+      - name: Create or update GitHub Release (VSIX)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          vsix="cursor-usage-monitor-${PKG_VERSION}.vsix"
+          if [[ ! -f "${vsix}" ]]; then
+            echo "::error::Missing ${vsix}"
+            exit 1
+          fi
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${vsix}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${vsix}" --title "${RELEASE_TAG}" --generate-notes
+          fi
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_REGISTRATION_CODE: ${{ secrets.OVSX_REGISTRATION_CODE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OVSX_REGISTRATION_CODE:-}" ]]; then
+            unset OVSX_REGISTRATION_CODE
+          fi
+          npx --yes ovsx@latest publish --trusted-publishing "cursor-usage-monitor-${PKG_VERSION}.vsix"
+
+  publish-macos:
+    runs-on: macos-latest
+    needs: publish-vsix
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_macos) }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Import Apple Developer ID certificate
         env:
@@ -155,18 +214,14 @@ jobs:
           fi
           rm -f "${RUNNER_TEMP}/certificate.p12" "${RUNNER_TEMP}/DeveloperIDCA-G2.cer"
 
-      - name: Create or update GitHub Release
+      - name: Upload macOS artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.publish-vsix.outputs.release_tag }}
         run: |
           set -euo pipefail
-          vsix="cursor-usage-monitor-${PKG_VERSION}.vsix"
           zip="dist-app/Cursor-Usage-Monitor-macOS.zip"
           dmg="dist-app/Cursor-Usage-Monitor-macOS.dmg"
-          if [[ ! -f "${vsix}" ]]; then
-            echo "::error::Missing ${vsix}"
-            exit 1
-          fi
           if [[ ! -f "${zip}" ]]; then
             echo "::error::Missing ${zip}"
             exit 1
@@ -176,17 +231,7 @@ jobs:
             exit 1
           fi
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" "${vsix}" "${zip}" "${dmg}" --clobber
+            gh release upload "${RELEASE_TAG}" "${zip}" "${dmg}" --clobber
           else
-            gh release create "${RELEASE_TAG}" "${vsix}" "${zip}" "${dmg}" --title "${RELEASE_TAG}" --generate-notes
+            gh release create "${RELEASE_TAG}" "${zip}" "${dmg}" --title "${RELEASE_TAG}" --generate-notes
           fi
-
-      - name: Publish to Open VSX
-        env:
-          OVSX_REGISTRATION_CODE: ${{ secrets.OVSX_REGISTRATION_CODE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${OVSX_REGISTRATION_CODE:-}" ]]; then
-            unset OVSX_REGISTRATION_CODE
-          fi
-          npx --yes ovsx@latest publish --trusted-publishing "cursor-usage-monitor-${PKG_VERSION}.vsix"
