@@ -7,6 +7,7 @@ import type {
 } from "../api/types";
 import type { AuthProvider } from "../auth/auth-provider";
 import type { ILocalSessionService, IStatsService } from "./contracts";
+import { supplementAggregatedUsage } from "./merge-snapshot";
 import {
   ErrorCode,
   UsageMonitorError,
@@ -80,7 +81,7 @@ export class StatsService implements IStatsService {
     const granularity = window.endMs - window.startMs <= HOURLY_LIMIT_MS ? "hour" : "day";
     const trend = buildTrend(window.startMs, window.endMs, granularity, filtered.events);
     const usage = aggregated.ok
-      ? usageFromAggregated(aggregated.data, window)
+      ? usageFromAggregated(aggregated.data, window, filtered.ok ? filtered.events : [])
       : usageFromEvents(filtered.events, window);
     const sessionsById = new Map(sessions.map((session) => [session.id, session]));
     return {
@@ -370,8 +371,17 @@ function projectRankings(
 function usageFromAggregated(
   data: ParsedAggregatedUsageEvents,
   window: { startMs: number; endMs: number },
+  filteredEvents: readonly ParsedUsageCallEvent[] = [],
 ): AggregatedTokenUsage {
-  return finalizeUsage(data.rows, data, isoWindow(window));
+  const base = finalizeUsage(data.rows, data, isoWindow(window));
+  return supplementAggregatedUsage(base, filteredEvents, compareStatsModelUsage);
+}
+
+function compareStatsModelUsage(
+  left: { readonly model: string; readonly totalTokens: number },
+  right: { readonly model: string; readonly totalTokens: number },
+): number {
+  return right.totalTokens - left.totalTokens || left.model.localeCompare(right.model);
 }
 
 function usageFromEvents(events: readonly ParsedUsageCallEvent[], window: { startMs: number; endMs: number }): AggregatedTokenUsage {
@@ -415,7 +425,7 @@ function finalizeUsage(
       totalTokens: model.totalTokens,
       cost: model.cost,
     }))
-    .sort((left, right) => right.totalTokens - left.totalTokens || left.model.localeCompare(right.model));
+    .sort(compareStatsModelUsage);
   const summed = models.reduce(
     (sum, model) => addTotals(sum, { ...model, calls: 0 }),
     emptyTotals(),

@@ -24,6 +24,7 @@ import {
   type ResolvedLanguage,
 } from "../../../core/format";
 import { thresholdLevel } from "../../../core/thresholds";
+import { filterPeriodModelUsage } from "../../../core/merge-snapshot";
 import {
   DEFAULT_EXTENSION_CONFIG,
   DISPLAY_CURRENCIES,
@@ -1080,8 +1081,8 @@ function MonthlyCard({
   );
 }
 
-function isZeroFreeCall(event: UsageCallEvent): boolean {
-  return event.totalTokens === 0 && (event.cost == null || event.cost.cents === 0);
+function isZeroFreeCall(item: { readonly totalTokens: number; readonly cost: Money | null }): boolean {
+  return item.totalTokens === 0 && (item.cost == null || item.cost.cents === 0);
 }
 
 function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | null; text: Copy; formatAmount: FormatAmount }) {
@@ -1093,20 +1094,27 @@ function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | 
   const [hideZeroCalls, setHideZeroCalls] = useState(true);
   const hiddenZeroCount = events.filter(isZeroFreeCall).length;
   const visibleEvents = hideZeroCalls ? events.filter((event) => !isZeroFreeCall(event)) : events;
+  const availableModels = modelChoices(visibleEvents, snapshot?.modelUsage ?? null, hideZeroCalls);
 
   useEffect(() => {
     if (conversationId !== ALL_FILTER && !visibleEvents.some((event) => conversationKey(event) === conversationId)) {
       setConversationId(ALL_FILTER);
     }
-    if (modelName !== ALL_FILTER && !visibleEvents.some((event) => event.model === modelName)) {
+    if (modelName !== ALL_FILTER && !availableModels.includes(modelName)) {
       setModelName(ALL_FILTER);
     }
-  }, [visibleEvents, conversationId, modelName]);
+  }, [visibleEvents, availableModels, conversationId, modelName]);
 
   const filtered = visibleEvents.filter((event) => {
     if (conversationId !== ALL_FILTER && conversationKey(event) !== conversationId) return false;
     if (modelName !== ALL_FILTER && event.model !== modelName) return false;
     return true;
+  });
+  const periodModelUsage = filterPeriodModelUsage(snapshot?.modelUsage ?? null, events, filtered, {
+    allFilter: ALL_FILTER,
+    conversationId,
+    modelName,
+    hideZeroCalls,
   });
   const rows = stepRows(filtered);
   const rollups = rollupCalls(filtered);
@@ -1148,7 +1156,7 @@ function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | 
               onChange={(event) => setModelName((event.currentTarget as HTMLSelectElement).value)}
             >
               <option value={ALL_FILTER}>{text.allModels}</option>
-              {modelChoices(visibleEvents).map((name) => (
+              {availableModels.map((name) => (
                 <option key={name} value={name}>{name}</option>
               ))}
             </select>
@@ -1178,8 +1186,8 @@ function CallsTab({ snapshot, text, formatAmount }: { snapshot: UsageSnapshot | 
         )}
       </section>
       {mode === "summary" ? (
-        snapshot?.modelUsage
-          ? <ModelShareCard usage={snapshot.modelUsage} text={text} detailed limit={null} title={text.periodModelUsage} formatAmount={formatAmount} />
+        periodModelUsage
+          ? <ModelShareCard usage={periodModelUsage} text={text} detailed limit={null} title={text.periodModelUsage} formatAmount={formatAmount} />
           : <section class="card"><h2>{text.periodModelUsage}</h2><p class="empty">{text.modelUsageEmpty}</p></section>
       ) : null}
     </div>
@@ -2346,8 +2354,17 @@ function conversationChoices(events: readonly UsageCallEvent[]): { id: string; c
     .map(([id, info]) => ({ id, count: info.count }));
 }
 
-function modelChoices(events: readonly UsageCallEvent[]): string[] {
-  return [...new Set(events.map((event) => event.model))].sort((left, right) => left.localeCompare(right));
+function modelChoices(
+  events: readonly UsageCallEvent[],
+  modelUsage: AggregatedTokenUsage | null | undefined,
+  hideZeroCalls = true,
+): string[] {
+  const models = new Set(events.map((event) => event.model));
+  for (const item of modelUsage?.models ?? []) {
+    if (hideZeroCalls && isZeroFreeCall(item)) continue;
+    models.add(item.model);
+  }
+  return [...models].sort((left, right) => left.localeCompare(right));
 }
 
 function stepRows(events: readonly UsageCallEvent[]): StepRow[] {

@@ -214,16 +214,142 @@ function eventMillis(timestamp: string): number {
 function modelUsageFrom(input: MergeInput): AggregatedTokenUsage | null {
   const result = input.aggregatedUsageEvents;
   if (!result?.ok) return null;
-  return aggregateModelUsage(result.data);
+  const base = aggregateModelUsage(result.data);
+  const filteredEvents = input.filteredUsageEvents?.ok ? input.filteredUsageEvents.data.events : [];
+  return supplementAggregatedUsage(base, filteredEvents, compareModelUsage);
 }
 
-function aggregateModelUsage(data: ParsedAggregatedUsageEvents): AggregatedTokenUsage {
+export interface PeriodModelUsageFilter {
+  readonly allFilter: string;
+  readonly conversationId: string;
+  readonly modelName: string;
+  readonly hideZeroCalls: boolean;
+}
+
+/**
+ * 依呼叫明細的對話、模型與 0 Token 篩選條件同步過濾「當期各模型 API Token 總彙總」，
+ * 並以 `allEvents` 補齊舊快取 `modelUsage` 中尚未包含的模型（如 `grok-bot-default`）。
+ */
+export function filterPeriodModelUsage(
+  modelUsage: AggregatedTokenUsage | null,
+  allEvents: readonly UsageCallEvent[],
+  filteredEvents: readonly UsageCallEvent[],
+  filter: PeriodModelUsageFilter,
+): AggregatedTokenUsage | null {
+  const periodStart = modelUsage?.periodStart ?? null;
+  const periodEnd = modelUsage?.periodEnd ?? null;
+
+  if (filter.conversationId !== filter.allFilter) {
+    return aggregateCallEvents(filteredEvents, periodStart, periodEnd);
+  }
+
+  if (modelUsage == null) {
+    if (filteredEvents.length === 0) return null;
+    return aggregateCallEvents(filteredEvents, null, null);
+  }
+
+  const supplemented = supplementAggregatedUsage(modelUsage, allEvents, compareModelUsage);
+  const models = supplemented.models.filter((item) => {
+    if (filter.modelName !== filter.allFilter && item.model !== filter.modelName) return false;
+    if (filter.hideZeroCalls && isZeroFreeModel(item)) return false;
+    return true;
+  });
+
+  if (filter.modelName === filter.allFilter && models.length === supplemented.models.length) {
+    return supplemented;
+  }
+
+  return buildAggregatedUsage(models, supplemented.periodStart, supplemented.periodEnd);
+}
+
+/**
+ * 將僅出現於明細事件（如 `grok-bot-default`）且非純零噪音的模型補入彙總與總計，
+ * 已存在於上游彙總表的模型不會重複加總。
+ */
+export function supplementAggregatedUsage(
+  base: AggregatedTokenUsage,
+  filteredEvents: readonly ParsedUsageCallEvent[],
+  compare: (left: ModelTokenUsage, right: ModelTokenUsage) => number,
+): AggregatedTokenUsage {
+  if (filteredEvents.length === 0) return base;
+  const existingModels = new Set(base.models.map((item) => item.model));
+  const missing = new Map<string, ModelTokenUsage>();
+  for (const event of filteredEvents) {
+    const model = event.model ?? "unknown";
+    if (existingModels.has(model)) continue;
+    const row: ParsedModelUsageRow = {
+      model,
+      inputTokens: event.inputTokens ?? 0,
+      outputTokens: event.outputTokens ?? 0,
+      cacheWriteTokens: event.cacheWriteTokens ?? 0,
+      cacheReadTokens: event.cacheReadTokens ?? 0,
+      cost: event.cost,
+    };
+    const current = missing.get(model);
+    missing.set(model, current ? combineModelUsage(current, row) : modelUsageFromRow(row));
+  }
+  const supplementedModels = [...missing.values()].filter((item) => !isZeroFreeModel(item));
+  if (supplementedModels.length === 0) return base;
+  const added = sumModelUsage(supplementedModels);
+  const totalInputTokens = base.totalInputTokens + added.inputTokens;
+  const totalOutputTokens = base.totalOutputTokens + added.outputTokens;
+  const totalCacheWriteTokens = base.totalCacheWriteTokens + added.cacheWriteTokens;
+  const totalCacheReadTokens = base.totalCacheReadTokens + added.cacheReadTokens;
+  return {
+    ...base,
+    totalInputTokens,
+    totalOutputTokens,
+    totalCacheWriteTokens,
+    totalCacheReadTokens,
+    totalTokens: totalInputTokens + totalOutputTokens + totalCacheWriteTokens + totalCacheReadTokens,
+    totalCost: addCost(base.totalCost, added.cost),
+    models: [...base.models, ...supplementedModels].sort(compare),
+  };
+}
+
+function isZeroFreeModel(item: Pick<ModelTokenUsage, "totalTokens" | "cost">): boolean {
+  return item.totalTokens === 0 && (item.cost == null || item.cost.cents === 0);
+}
+
+function aggregateCallEvents(
+  events: readonly UsageCallEvent[],
+  periodStart: string | null,
+  periodEnd: string | null,
+): AggregatedTokenUsage {
+  return buildAggregatedUsage(groupModelRows(events), periodStart, periodEnd);
+}
+
+function buildAggregatedUsage(
+  models: readonly ModelTokenUsage[],
+  periodStart: string | null,
+  periodEnd: string | null,
+): AggregatedTokenUsage {
+  const sorted = [...models].sort(compareModelUsage);
+  const summed = sumModelUsage(sorted);
+  return {
+    periodStart,
+    periodEnd,
+    totalInputTokens: summed.inputTokens,
+    totalOutputTokens: summed.outputTokens,
+    totalCacheWriteTokens: summed.cacheWriteTokens,
+    totalCacheReadTokens: summed.cacheReadTokens,
+    totalTokens: summed.inputTokens + summed.outputTokens + summed.cacheWriteTokens + summed.cacheReadTokens,
+    totalCost: summed.cost,
+    models: sorted,
+  };
+}
+
+function groupModelRows(rows: readonly ParsedModelUsageRow[]): ModelTokenUsage[] {
   const grouped = new Map<string, ModelTokenUsage>();
-  for (const row of data.rows) {
+  for (const row of rows) {
     const current = grouped.get(row.model);
     grouped.set(row.model, current ? combineModelUsage(current, row) : modelUsageFromRow(row));
   }
-  const models = [...grouped.values()].sort(compareModelUsage);
+  return [...grouped.values()].sort(compareModelUsage);
+}
+
+function aggregateModelUsage(data: ParsedAggregatedUsageEvents): AggregatedTokenUsage {
+  const models = groupModelRows(data.rows);
   const summed = sumModelUsage(models);
   // 上游總計缺漏時解析結果為 0，改以合併後的各模型加總補齊。
   const totalInputTokens = data.totalInputTokens || summed.inputTokens;
